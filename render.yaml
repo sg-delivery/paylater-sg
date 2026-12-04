@@ -1,0 +1,16 @@
+# Render blueprint — FREE tier.
+# The Supabase Publishable key must be set as SUPABASE_PUBLISHABLE_KEY in
+# the Render dashboard (the server serves it to the app, so nobody has to
+# paste a key). Never commit a key here, and never set the Secret key.
+services:
+  - type: web
+    name: paylater-sg
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: PORT
+        value: "3000"
