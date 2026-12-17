@@ -1,7 +1,9 @@
 # Render blueprint — FREE tier.
-# The Supabase Publishable key must be set as SUPABASE_PUBLISHABLE_KEY in
-# the Render dashboard (the server serves it to the app, so nobody has to
-# paste a key). Never commit a key here, and never set the Secret key.
+# Server-side only keys, set in the Render dashboard Environment page:
+# SUPABASE_SECRET_KEY (Jayson pastes it himself in Render; never in git,
+# chat, or the browser app) and SUPABASE_PUBLISHABLE_KEY as the interim
+# server-side fallback until the secret is pasted and verified.
+# The browser app receives no Supabase key at all.
 services:
   - type: web
     name: paylater-sg
