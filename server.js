@@ -15,6 +15,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const PORT = process.env.PORT || 3000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://odoayumfghogyxpruvzy.supabase.co').replace(/\/$/, '');
 
@@ -56,6 +57,7 @@ async function sb(pathname, method, body) {
     const msg = (json && (json.message || json.hint)) || ('Request failed (' + r.status + ')');
     const err = new Error(msg);
     err.status = r.status;
+    err.code = json && json.code;
     throw err;
   }
   return json;
@@ -88,6 +90,189 @@ async function handleRecords(payload) {
   if (!upd || !upd[0]) throw new Error('Record not found.');
   const u = upd[0];
   return { id: u.id, value: u.data, created_at: u.created_at };
+}
+
+
+// ---------------------------------------------------------------------------
+// Supplier portal (2026-12-20): supplier sign-up/login, add product DIRECT
+// to shop (Jayson chose no admin approval), edit/delete own products only.
+// Tables: paylater_suppliers, paylater_supplier_items (SQL prepared for
+// Jayson to approve/run; RLS on, zero policies, server secret key only).
+// Until tables exist every supplier endpoint degrades to setup-pending and
+// the customer shop keeps working with the built-in catalogue only.
+const SUPPLIERS = 'paylater_suppliers';
+const SUPPLIER_ITEMS = 'paylater_supplier_items';
+const rateBuckets = new Map();
+function rateLimit(key, max, windowMs) {
+  const now = Date.now();
+  const arr = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (arr.length >= max) return false;
+  arr.push(now); rateBuckets.set(key, arr); return true;
+}
+function isMissingTable(e) {
+  return e && (e.code === 'PGRST205' || e.code === '42P01' ||
+    /could not find the table|relation .* does not exist/i.test(e.message || ''));
+}
+function setupPending(res) {
+  sendJson(res, 503, { error: 'Supplier portal setup pending. Please try again later.', setupPending: true });
+}
+function cleanText(v, max) {
+  return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+}
+function validateProduct(body) {
+  const name = cleanText(body.name, 120);
+  const brand = cleanText(body.brand, 60);
+  const category = cleanText(body.category, 60) || 'Supplier';
+  const description = cleanText(body.description, 600);
+  const price = Math.round(Number(body.price) * 100) / 100;
+  const stock = Number(body.stock == null ? 1 : body.stock);
+  let imageUrl = cleanText(body.imageUrl, 500);
+  if (name.length < 2) throw new Error('Product name is required.');
+  if (!Number.isFinite(price) || price < 1 || price > 100000) throw new Error('Price must be between S$1 and S$100,000.');
+  if (!Number.isInteger(stock) || stock < 0 || stock > 100000) throw new Error('Stock must be a whole number 0 to 100,000.');
+  if (imageUrl) {
+    let u; try { u = new URL(imageUrl); } catch (e) { throw new Error('Photo URL is not valid.'); }
+    if (u.protocol !== 'https:') throw new Error('Photo URL must start with https://');
+    imageUrl = u.toString();
+  }
+  return { name, brand, category, description, price, stock, image_url: imageUrl || null };
+}
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return salt + ':' + hash;
+}
+function verifyPassword(password, stored) {
+  const parts = String(stored || '').split(':');
+  if (parts.length !== 2) return false;
+  const calc = crypto.scryptSync(password, parts[0], 64);
+  const orig = Buffer.from(parts[1], 'hex');
+  return calc.length === orig.length && crypto.timingSafeEqual(calc, orig);
+}
+function sessionSecret() {
+  const explicit = (process.env.SUPPLIER_SESSION_SECRET || '').trim();
+  if (explicit) return explicit;
+  const { key } = serverKey();
+  // Derived server-side only; the database key itself is never exposed.
+  return crypto.createHash('sha256').update('paylater-supplier-session:' + key).digest('hex');
+}
+function makeToken(supplier) {
+  const payload = Buffer.from(JSON.stringify({
+    sub: supplier.id, email: supplier.email, shopName: supplier.shop_name,
+    exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600,
+  })).toString('base64url');
+  const sig = crypto.createHmac('sha256', sessionSecret()).update(payload).digest('base64url');
+  return payload + '.' + sig;
+}
+function readToken(req) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const expect = crypto.createHmac('sha256', sessionSecret()).update(parts[0]).digest('base64url');
+  const a = Buffer.from(parts[1]); const b = Buffer.from(expect);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    if (!payload.sub || payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch (e) { return null; }
+}
+function publicItem(row) {
+  return {
+    id: 'supplier-' + row.id, rawId: row.id, supplierId: row.supplier_id,
+    supplierName: row.supplier_name || '', name: row.name, brand: row.brand || '',
+    category: row.category || 'Supplier', description: row.description || '',
+    price: Number(row.price), stock: row.stock, image: row.image_url || null,
+    created_at: row.created_at,
+  };
+}
+let shopCache = { at: 0, items: [] };
+async function supplierShopItems() {
+  if (Date.now() - shopCache.at < 20000) return shopCache.items;
+  try {
+    const rows = await sb(SUPPLIER_ITEMS + '?select=*&order=created_at.desc&limit=200', 'GET');
+    shopCache = { at: Date.now(), items: (rows || []).map(publicItem) };
+  } catch (e) {
+    shopCache = { at: Date.now(), items: [] }; // missing table etc: shop still works
+  }
+  return shopCache.items;
+}
+async function handleSupplier(req, res, pathname, body) {
+  const ip = req.socket.remoteAddress || 'unknown';
+  try {
+    if (pathname === '/api/supplier/status') {
+      try { await sb(SUPPLIERS + '?select=id&limit=1', 'GET'); sendJson(res, 200, { ready: true }); }
+      catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
+      return;
+    }
+    if (pathname === '/api/supplier/signup' || pathname === '/api/supplier/login') {
+      if (!rateLimit('auth:' + ip, 10, 10 * 60 * 1000)) { sendJson(res, 429, { error: 'Too many tries. Wait a few minutes.' }); return; }
+      const email = cleanText(body.email, 120).toLowerCase();
+      const password = String(body.password || '');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Valid email is required.');
+      if (password.length < 8 || password.length > 200) throw new Error('Password must be at least 8 characters.');
+      if (pathname.endsWith('signup')) {
+        const shopName = cleanText(body.shopName, 80);
+        if (shopName.length < 2) throw new Error('Shop name is required.');
+        const existing = await sb(SUPPLIERS + '?select=id&email=eq.' + encodeURIComponent(email), 'GET');
+        if (existing && existing[0]) { sendJson(res, 409, { error: 'Email already registered. Please log in.' }); return; }
+        const created = await sb(SUPPLIERS, 'POST', { email, shop_name: shopName, password_hash: hashPassword(password) });
+        const sup = created[0];
+        sendJson(res, 200, { token: makeToken(sup), supplier: { id: sup.id, email: sup.email, shopName: sup.shop_name } });
+        return;
+      }
+      const rows = await sb(SUPPLIERS + '?select=*&email=eq.' + encodeURIComponent(email), 'GET');
+      const sup = rows && rows[0];
+      if (!sup || !verifyPassword(password, sup.password_hash)) { sendJson(res, 401, { error: 'Email or password is wrong.' }); return; }
+      sendJson(res, 200, { token: makeToken(sup), supplier: { id: sup.id, email: sup.email, shopName: sup.shop_name } });
+      return;
+    }
+    const auth = readToken(req);
+    if (!auth) { sendJson(res, 401, { error: 'Please log in again.' }); return; }
+    if (pathname === '/api/supplier/me') {
+      sendJson(res, 200, { supplier: { id: auth.sub, email: auth.email, shopName: auth.shopName } }); return;
+    }
+    const itemMatch = pathname.match(/^\/api\/supplier\/products\/([0-9a-fA-F-]{36})$/);
+    if (pathname === '/api/supplier/products' && req.method === 'GET') {
+      const rows = await sb(SUPPLIER_ITEMS + '?select=*&supplier_id=eq.' + encodeURIComponent(auth.sub) + '&order=created_at.desc', 'GET');
+      sendJson(res, 200, { products: (rows || []).map(publicItem) }); return;
+    }
+    if (pathname === '/api/supplier/products' && req.method === 'POST') {
+      if (!rateLimit('write:' + auth.sub, 60, 3600 * 1000)) { sendJson(res, 429, { error: 'Too many product changes. Try again later.' }); return; }
+      const data = validateProduct(body);
+      const created = await sb(SUPPLIER_ITEMS, 'POST', Object.assign({}, data, { supplier_id: auth.sub, supplier_name: auth.shopName || '' }));
+      shopCache.at = 0;
+      sendJson(res, 200, { product: publicItem(created[0]), live: true }); return;
+    }
+    if (itemMatch && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      if (!rateLimit('write:' + auth.sub, 60, 3600 * 1000)) { sendJson(res, 429, { error: 'Too many product changes. Try again later.' }); return; }
+      // Ownership enforced in the query itself: id AND supplier_id must match.
+      const q = SUPPLIER_ITEMS + '?id=eq.' + encodeURIComponent(itemMatch[1]) + '&supplier_id=eq.' + encodeURIComponent(auth.sub);
+      if (req.method === 'DELETE') {
+        const gone = await sb(q, 'DELETE');
+        if (!gone || !gone[0]) { sendJson(res, 404, { error: 'Product not found.' }); return; }
+        shopCache.at = 0; sendJson(res, 200, { deleted: true }); return;
+      }
+      const data = validateProduct(body);
+      const upd = await sb(q, 'PATCH', Object.assign({}, data, { updated_at: new Date().toISOString() }));
+      if (!upd || !upd[0]) { sendJson(res, 404, { error: 'Product not found.' }); return; }
+      shopCache.at = 0; sendJson(res, 200, { product: publicItem(upd[0]), live: true }); return;
+    }
+    sendJson(res, 404, { error: 'Not found' });
+  } catch (e) {
+    if (isMissingTable(e)) { setupPending(res); return; }
+    sendJson(res, e.status ? (e.status < 500 ? 400 : 502) : 400, { error: e.message || 'Request failed' });
+  }
+}
+function readJsonBody(req, res, max, cb) {
+  let size = 0; const chunks = [];
+  req.on('data', (c) => { size += c.length; if (size > max) req.destroy(); else chunks.push(c); });
+  req.on('end', () => {
+    try { cb(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+    catch (e) { sendJson(res, 400, { error: 'Bad request' }); }
+  });
+  req.on('error', () => { try { sendJson(res, 400, { error: 'Bad request' }); } catch (e) {} });
 }
 
 function sendJson(res, status, obj) {
@@ -128,7 +313,32 @@ const server = http.createServer((req, res) => {
     req.on('error', () => { try { sendJson(res, 400, { error: 'Bad request' }); } catch (e) {} });
     return;
   }
+  if (pathname === '/api/supplier-products') {
+    supplierShopItems().then((items) => sendJson(res, 200, { products: items }));
+    return;
+  }
+  if (pathname.startsWith('/api/supplier/')) {
+    if (req.method === 'GET') { handleSupplier(req, res, pathname, {}); return; }
+    readJsonBody(req, res, 64 * 1024, (body) => handleSupplier(req, res, pathname, body));
+    return;
+  }
   if (pathname.startsWith('/api/')) { sendJson(res, 404, { error: 'Not found' }); return; }
+  if (pathname === '/' || pathname === '/index.html') {
+    // Inject live supplier products so they merge into the shop catalogue
+    // (existing checkout/plans then work for them unchanged). Empty list
+    // until supplier tables exist - shop never breaks.
+    supplierShopItems().then((items) => {
+      const safe = JSON.stringify(items).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+      let html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+      html = html.replace('/*__SUPPLIER_PRODUCTS__*/[]', safe);
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+      res.end(html);
+    }).catch(() => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      fs.createReadStream(path.join(__dirname, 'index.html')).pipe(res);
+    });
+    return;
+  }
 
   const file = pathname === '/' ? 'index.html' : pathname.slice(1);
   const full = path.join(__dirname, file);
