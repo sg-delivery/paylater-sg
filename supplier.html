@@ -9,7 +9,10 @@ label{display:block;font-weight:700;margin:12px 0 4px}input,textarea{width:100%;
 button{background:#0a7a42;color:#fff;border:0;border-radius:12px;padding:13px 18px;font-weight:800;margin-top:14px;cursor:pointer}
 button.ghost{background:#e8f2ec;color:#075}button.danger{background:#c0392b}
 .uploadBtn{display:block;text-align:center;background:#0a7a42;color:#fff;border-radius:12px;padding:16px;font-weight:800;cursor:pointer;margin-top:6px}
-#photoPreview{max-width:100%;border-radius:12px;margin-top:10px;display:none}
+#thumbs{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}.thumb{position:relative;width:104px}.thumb img{width:104px;height:104px;object-fit:cover;border-radius:12px;display:block}
+.thumb button{position:absolute;top:4px;right:4px;margin:0;padding:4px 10px;border-radius:999px;background:#c0392b}
+.thumb .mainTag{position:absolute;left:4px;bottom:4px;background:#0a7a42;color:#fff;font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px}
+.prod .mini{display:flex;flex-wrap:wrap;gap:6px}.prod .mini img{width:72px;height:72px;object-fit:cover;border-radius:10px}
 .msg{padding:12px;border-radius:12px;margin:12px 0;display:none}.err{background:#fdecea;color:#900}.ok{background:#e6f6ec;color:#064}
 .prod{border-top:1px solid #eee;padding:12px 0}.prod img{max-width:100%;border-radius:12px}
 small{color:#567}a{color:#075}
@@ -37,13 +40,13 @@ small{color:#567}a{color:#075}
 <label>Category<input id="pCategory" maxlength="60" placeholder="Phone / Other"></label>
 <label>Price S$ *<input id="pPrice" type="number" min="1" max="100000" step="0.01"></label>
 <label>Stock<input id="pStock" type="number" min="0" max="100000" step="1" value="1"></label>
-<label>Product photo</label>
-<label class="uploadBtn" for="pFile">📷 Upload photo from phone</label>
-<input id="pFile" type="file" accept="image/*" hidden>
-<img id="photoPreview" alt="Product photo preview">
-<button class="ghost" id="removePhoto" type="button" hidden>Remove photo</button>
-<small id="photoHint">Tap upload, choose from gallery or camera. Photo is shrunk automatically.</small>
-<label>…or photo URL (https, optional)<input id="pImage" placeholder="https://..."></label>
+<label>Product photos (up to 6, first is main)</label>
+<label class="uploadBtn" for="pFile" id="uploadLabel">📷 Upload photos from phone (0/6)</label>
+<input id="pFile" type="file" accept="image/*" multiple hidden>
+<div id="thumbs"></div>
+<small id="photoHint">Tap upload, choose up to 6 from gallery or camera. Photos are shrunk automatically. First photo shows as main in shop.</small>
+<label>…or add photo URL (https, optional)<input id="pImage" placeholder="https://..."></label>
+<button class="ghost" id="addUrl" type="button">Add URL photo</button>
 <label>Description<textarea id="pDesc" maxlength="600" rows="3"></textarea></label>
 <button id="saveBtn">Add product — go live now</button>
 <button class="ghost" id="cancelEdit" hidden>Cancel edit</button>
@@ -52,7 +55,7 @@ small{color:#567}a{color:#075}
 </main>
 <script>
 var token=localStorage.getItem('paylater_supplier_token')||'';
-var mode='signup', editingId=null, pendingPhotoB64='';
+var mode='signup', editingId=null, photos=[]; // {url} saved or {b64,preview} pending, max 6, first = main
 function el(id){return document.getElementById(id)}
 function show(text,ok){var m=el('msg');m.textContent=text;m.className='msg '+(ok?'ok':'err');m.style.display='block'}
 async function api(path,method,body){
@@ -62,25 +65,49 @@ async function api(path,method,body){
   return j;
 }
 
-function setPreview(src){var img=el('photoPreview');if(src){img.src=src;img.style.display='block';el('removePhoto').hidden=false}else{img.removeAttribute('src');img.style.display='none';el('removePhoto').hidden=true}}
-el('removePhoto').onclick=function(){pendingPhotoB64='';el('pFile').value='';el('pImage').value='';setPreview('')};
-el('pImage').addEventListener('input',function(){if(!pendingPhotoB64)setPreview(el('pImage').value.trim())});
+function renderThumbs(){
+  var box=el('thumbs');box.textContent='';
+  photos.forEach(function(ph,i){
+    var d=document.createElement('div');d.className='thumb';
+    var img=document.createElement('img');img.src=ph.preview||ph.url;img.alt='Product photo '+(i+1);d.appendChild(img);
+    if(i===0){var t=document.createElement('span');t.className='mainTag';t.textContent='MAIN';d.appendChild(t)}
+    var rb=document.createElement('button');rb.type='button';rb.textContent='✕';rb.setAttribute('aria-label','Remove photo '+(i+1));
+    rb.onclick=function(){photos.splice(i,1);renderThumbs()};
+    d.appendChild(rb);box.appendChild(d);
+  });
+  el('uploadLabel').textContent='📷 Upload photos from phone ('+photos.length+'/6)';
+}
+function clearPhotos(){photos=[];el('pFile').value='';el('pImage').value='';renderThumbs()}
+el('addUrl').onclick=function(){
+  var u=el('pImage').value.trim();if(!u)return;
+  if(photos.length>=6){show('Maximum 6 photos per product.');return}
+  if(!/^https:\/\//i.test(u)){show('Photo URL must start with https://');return}
+  photos.push({url:u});el('pImage').value='';renderThumbs();show(photos.length+' photo(s) ready',1);
+};
+async function shrinkPhoto(f){
+  var bmp;
+  if(window.createImageBitmap){bmp=await createImageBitmap(f)}
+  else{bmp=await new Promise(function(res,rej){var i=new Image();i.onload=function(){res(i)};i.onerror=rej;i.src=URL.createObjectURL(f)})}
+  var w=bmp.width,h=bmp.height,max=1200;
+  if(Math.max(w,h)>max){var sc=max/Math.max(w,h);w=Math.round(w*sc);h=Math.round(h*sc)}
+  var c=document.createElement('canvas');c.width=w;c.height=h;
+  c.getContext('2d').drawImage(bmp,0,0,w,h);
+  var blob=await new Promise(function(res){c.toBlob(res,'image/jpeg',0.82)});
+  if(!blob)throw new Error('bad');
+  var b64=await new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(String(r.result).split(',')[1])};r.onerror=rej;r.readAsDataURL(blob)});
+  return {b64:b64,preview:URL.createObjectURL(blob)};
+}
 el('pFile').addEventListener('change',async function(){
-  var f=el('pFile').files&&el('pFile').files[0];if(!f)return;
-  try{
-    var bmp;
-    if(window.createImageBitmap){bmp=await createImageBitmap(f)}
-    else{bmp=await new Promise(function(res,rej){var i=new Image();i.onload=function(){res(i)};i.onerror=rej;i.src=URL.createObjectURL(f)})}
-    var w=bmp.width,h=bmp.height,max=1200;
-    if(Math.max(w,h)>max){var sc=max/Math.max(w,h);w=Math.round(w*sc);h=Math.round(h*sc)}
-    var c=document.createElement('canvas');c.width=w;c.height=h;
-    c.getContext('2d').drawImage(bmp,0,0,w,h);
-    var blob=await new Promise(function(res){c.toBlob(res,'image/jpeg',0.82)});
-    if(!blob)throw new Error('bad');
-    pendingPhotoB64=await new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(String(r.result).split(',')[1])};r.onerror=rej;r.readAsDataURL(blob)});
-    setPreview(URL.createObjectURL(blob));
-    show('Photo ready — tap Add product to upload and go live',1);
-  }catch(e){pendingPhotoB64='';show('Cannot read this photo. Please choose a JPG or PNG photo.')}
+  var files=Array.prototype.slice.call(el('pFile').files||[]);el('pFile').value='';
+  if(!files.length)return;
+  var room=6-photos.length;
+  if(room<=0){show('Maximum 6 photos per product. Remove one first.');return}
+  if(files.length>room){show('Only '+room+' more photo(s) can be added (max 6). Extra photos skipped.');files=files.slice(0,room)}
+  for(var i=0;i<files.length;i++){
+    try{photos.push(await shrinkPhoto(files[i]));renderThumbs()}
+    catch(e){show('Cannot read one photo. Please choose JPG or PNG photos.')}
+  }
+  if(photos.length)show(photos.length+'/6 photo(s) ready — first is main. Tap Add product to upload and go live',1);
 });
 el('toggleAuth').onclick=function(){mode=mode==='signup'?'login':'signup';
   el('authTitle').textContent=mode==='signup'?'Supplier sign up':'Supplier log in';
@@ -96,7 +123,8 @@ async function load(){
   if(!j.products.length){list.textContent='No products yet.';return}
   j.products.forEach(function(p){
     var d=document.createElement('div');d.className='prod';
-    if(p.image){var img=document.createElement('img');img.src=p.image;img.alt=p.name;d.appendChild(img)}
+    var imgs=(p.images&&p.images.length)?p.images:(p.image?[p.image]:[]);
+    if(imgs.length){var mini=document.createElement('div');mini.className='mini';imgs.forEach(function(u){var img=document.createElement('img');img.src=u;img.alt=p.name;mini.appendChild(img)});d.appendChild(mini)}
     var t=document.createElement('div');
     var b=document.createElement('b');b.textContent=p.name;t.appendChild(b);
     t.appendChild(document.createElement('br'));
@@ -105,26 +133,32 @@ async function load(){
     d.appendChild(t);
     var eb=document.createElement('button');eb.className='ghost';eb.textContent='Edit';
     eb.onclick=function(){editingId=p.rawId;el('formTitle').textContent='Edit product';el('saveBtn').textContent='Save changes — live now';el('cancelEdit').hidden=false;
-      pendingPhotoB64='';el('pFile').value='';setPreview(p.image||'');el('pName').value=p.name;el('pBrand').value=p.brand||'';el('pCategory').value=p.category||'';el('pPrice').value=p.price;el('pStock').value=p.stock;el('pImage').value=p.image||'';el('pDesc').value=p.description||'';scrollTo(0,0)};
+      photos=((p.images&&p.images.length)?p.images:(p.image?[p.image]:[])).slice(0,6).map(function(u){return{url:u}});el('pFile').value='';el('pImage').value='';renderThumbs();el('pName').value=p.name;el('pBrand').value=p.brand||'';el('pCategory').value=p.category||'';el('pPrice').value=p.price;el('pStock').value=p.stock;el('pDesc').value=p.description||'';scrollTo(0,0)};
     var db=document.createElement('button');db.className='danger';db.textContent='Delete';
     db.onclick=async function(){if(!confirm('Delete '+p.name+'?'))return;try{await api('/api/supplier/products/'+p.rawId,'DELETE');show('Deleted',1);load()}catch(e){show(e.message)}};
     d.appendChild(eb);d.appendChild(db);list.appendChild(d);
   });
 }
-el('cancelEdit').onclick=function(){pendingPhotoB64='';el('pFile').value='';setPreview('');editingId=null;el('formTitle').textContent='Add product';el('saveBtn').textContent='Add product — go live now';el('cancelEdit').hidden=true};
+el('cancelEdit').onclick=function(){clearPhotos();editingId=null;el('formTitle').textContent='Add product';el('saveBtn').textContent='Add product — go live now';el('cancelEdit').hidden=true};
 el('saveBtn').onclick=async function(){
   el('saveBtn').disabled=true;
+  var urls=[];
   try{
-    if(pendingPhotoB64){
-      show('Uploading photo…',1);
-      var up=await api('/api/supplier/upload-photo','POST',{dataBase64:pendingPhotoB64});
-      el('pImage').value=up.imageUrl;pendingPhotoB64='';el('pFile').value='';
+    for(var i=0;i<photos.length;i++){
+      if(photos[i].url){urls.push(photos[i].url)}
+      else{show('Uploading photo '+(i+1)+' of '+photos.length+'…',1);
+        var up=await api('/api/supplier/upload-photo','POST',{dataBase64:photos[i].b64});
+        photos[i]={url:up.imageUrl};urls.push(up.imageUrl)}
     }
-  }catch(e){el('saveBtn').disabled=false;show(e.message);return}
-  var body={name:el('pName').value,brand:el('pBrand').value,category:el('pCategory').value,price:el('pPrice').value,stock:el('pStock').value,imageUrl:el('pImage').value,description:el('pDesc').value};
-  try{if(editingId){await api('/api/supplier/products/'+editingId,'PATCH',body);show('Saved — live in shop now',1);el('cancelEdit').click()}
-  else{await api('/api/supplier/products','POST',body);show('Product live in shop now',1)}
-  ['pName','pBrand','pCategory','pPrice','pImage','pDesc'].forEach(function(id){el(id).value=''});el('pStock').value=1;setPreview('');load();
+  }catch(e){el('saveBtn').disabled=false;renderThumbs();show(e.message);return}
+  var body={name:el('pName').value,brand:el('pBrand').value,category:el('pCategory').value,price:el('pPrice').value,stock:el('pStock').value,imageUrl:urls[0]||'',imageUrls:urls,description:el('pDesc').value};
+  try{var saved,wasEditing=!!editingId;
+    if(editingId){saved=await api('/api/supplier/products/'+editingId,'PATCH',body);el('cancelEdit').click()}
+    else{saved=await api('/api/supplier/products','POST',body)}
+    var savedCount=saved&&saved.product&&saved.product.images?saved.product.images.length:urls.length;
+    if(urls.length>1&&savedCount<urls.length)show('Saved — live in shop with main photo. Extra photos setup pending, they will save after setup is done.',1);
+    else show(wasEditing?'Saved — live in shop now':'Product live in shop now',1);
+    ['pName','pBrand','pCategory','pPrice','pDesc'].forEach(function(id){el(id).value=''});el('pStock').value=1;clearPhotos();load();
   }catch(e){show(e.message)}finally{el('saveBtn').disabled=false}};
 (async function(){
   try{var st=await api('/api/supplier/status');if(!st.ready)show('Supplier portal setup pending. Please try again later.')}catch(e){}

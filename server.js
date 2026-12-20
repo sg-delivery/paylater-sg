@@ -113,6 +113,22 @@ function isMissingTable(e) {
   return e && (e.code === 'PGRST205' || e.code === '42P01' ||
     /could not find the table|relation .* does not exist/i.test(e.message || ''));
 }
+function isMissingColumn(e) {
+  return e && (e.code === 'PGRST204' || e.code === '42703' ||
+    /image_urls.*(column|schema cache)|column .*image_urls.*does not exist/i.test(e.message || ''));
+}
+// Before Jayson runs the image_urls column SQL, save main photo only
+// (image_url) instead of failing; extra photos start saving after SQL.
+async function writeItem(pathname, method, data) {
+  try { return await sb(pathname, method, data); }
+  catch (e) {
+    if (isMissingColumn(e) && 'image_urls' in data) {
+      const copy = Object.assign({}, data); delete copy.image_urls;
+      return await sb(pathname, method, copy);
+    }
+    throw e;
+  }
+}
 function setupPending(res) {
   sendJson(res, 503, { error: 'Supplier portal setup pending. Please try again later.', setupPending: true });
 }
@@ -126,17 +142,27 @@ function validateProduct(body) {
   const description = cleanText(body.description, 600);
   const price = Math.round(Number(body.price) * 100) / 100;
   const stock = Number(body.stock == null ? 1 : body.stock);
-  let imageUrl = cleanText(body.imageUrl, 500);
+  const MAX_PHOTOS = 6;
+  let rawUrls = [];
+  if (Array.isArray(body.imageUrls)) rawUrls = body.imageUrls;
+  else if (body.imageUrl) rawUrls = [body.imageUrl];
+  if (rawUrls.length > MAX_PHOTOS) throw new Error('Maximum 6 photos per product.');
+  const imageUrls = [];
+  for (const raw of rawUrls) {
+    let u0 = cleanText(raw, 500);
+    if (!u0) continue;
+    let u; try { u = new URL(u0); } catch (e) { throw new Error('Photo URL is not valid.'); }
+    const ownPhoto = u0.startsWith(SUPABASE_URL + '/storage/v1/object/public/supplier-photos/');
+    if (u.protocol !== 'https:' && !ownPhoto) throw new Error('Photo URL must start with https://');
+    const clean = u.toString();
+    if (!imageUrls.includes(clean)) imageUrls.push(clean);
+  }
+  if (imageUrls.length > MAX_PHOTOS) throw new Error('Maximum 6 photos per product.');
   if (name.length < 2) throw new Error('Product name is required.');
   if (!Number.isFinite(price) || price < 1 || price > 100000) throw new Error('Price must be between S$1 and S$100,000.');
   if (!Number.isInteger(stock) || stock < 0 || stock > 100000) throw new Error('Stock must be a whole number 0 to 100,000.');
-  if (imageUrl) {
-    let u; try { u = new URL(imageUrl); } catch (e) { throw new Error('Photo URL is not valid.'); }
-    const ownPhoto = imageUrl.startsWith(SUPABASE_URL + '/storage/v1/object/public/supplier-photos/');
-    if (u.protocol !== 'https:' && !ownPhoto) throw new Error('Photo URL must start with https://');
-    imageUrl = u.toString();
-  }
-  return { name, brand, category, description, price, stock, image_url: imageUrl || null };
+  // First photo is the main shop photo (image_url kept for compatibility).
+  return { name, brand, category, description, price, stock, image_url: imageUrls[0] || null, image_urls: imageUrls };
 }
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -184,7 +210,9 @@ function publicItem(row) {
     id: 'supplier-' + row.id, rawId: row.id, supplierId: row.supplier_id,
     supplierName: row.supplier_name || '', name: row.name, brand: row.brand || '',
     category: row.category || 'Supplier', description: row.description || '',
-    price: Number(row.price), stock: row.stock, image: row.image_url || null,
+    price: Number(row.price), stock: row.stock,
+    image: (Array.isArray(row.image_urls) && row.image_urls[0]) || row.image_url || null,
+    images: (Array.isArray(row.image_urls) && row.image_urls.length ? row.image_urls.slice(0, 6) : (row.image_url ? [row.image_url] : [])),
     created_at: row.created_at,
   };
 }
@@ -235,7 +263,7 @@ function sniffImage(buf) {
   return null;
 }
 async function handlePhotoUpload(req, res, auth, body) {
-  if (!rateLimit('upload:' + auth.sub, 60, 3600 * 1000)) { sendJson(res, 429, { error: 'Too many photo uploads. Try again later.' }); return; }
+  if (!rateLimit('upload:' + auth.sub, 120, 3600 * 1000)) { sendJson(res, 429, { error: 'Too many photo uploads. Try again later.' }); return; }
   // Client sends { dataBase64 } after resizing to max 1200px JPEG.
   // Filename is never accepted or used.
   const b64 = String((body && body.dataBase64) || '').replace(/^data:image\/[a-z+]+;base64,/i, '');
@@ -273,6 +301,12 @@ async function deleteStoredPhoto(imageUrl, supplierId) {
   } catch (e) { /* orphan photo is harmless; product delete already done */ }
 }
 
+async function deleteStoredPhotos(row, supplierId) {
+  const urls = new Set();
+  if (row && Array.isArray(row.image_urls)) row.image_urls.forEach((u) => urls.add(u));
+  if (row && row.image_url) urls.add(row.image_url);
+  for (const u of urls) await deleteStoredPhoto(u, supplierId);
+}
 let shopCache = { at: 0, items: [] };
 async function supplierShopItems() {
   if (Date.now() - shopCache.at < 20000) return shopCache.items;
@@ -296,7 +330,10 @@ async function handleSupplier(req, res, pathname, body) {
           const br = await fetch(SUPABASE_URL + '/storage/v1/bucket/' + PHOTO_BUCKET, { headers: { apikey: key, Authorization: 'Bearer ' + key } });
           photoReady = br.ok;
         } catch (e) { photoReady = false; }
-        sendJson(res, 200, { ready: true, photoReady });
+        let multiPhotoReady = false;
+        try { await sb(SUPPLIER_ITEMS + '?select=image_urls&limit=1', 'GET'); multiPhotoReady = true; }
+        catch (e) { multiPhotoReady = false; }
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6 });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -339,7 +376,7 @@ async function handleSupplier(req, res, pathname, body) {
     if (pathname === '/api/supplier/products' && req.method === 'POST') {
       if (!rateLimit('write:' + auth.sub, 60, 3600 * 1000)) { sendJson(res, 429, { error: 'Too many product changes. Try again later.' }); return; }
       const data = validateProduct(body);
-      const created = await sb(SUPPLIER_ITEMS, 'POST', Object.assign({}, data, { supplier_id: auth.sub, supplier_name: auth.shopName || '' }));
+      const created = await writeItem(SUPPLIER_ITEMS, 'POST', Object.assign({}, data, { supplier_id: auth.sub, supplier_name: auth.shopName || '' }));
       shopCache.at = 0;
       sendJson(res, 200, { product: publicItem(created[0]), live: true }); return;
     }
@@ -350,12 +387,19 @@ async function handleSupplier(req, res, pathname, body) {
       if (req.method === 'DELETE') {
         const gone = await sb(q, 'DELETE');
         if (!gone || !gone[0]) { sendJson(res, 404, { error: 'Product not found.' }); return; }
-        await deleteStoredPhoto(gone[0].image_url, auth.sub);
+        await deleteStoredPhotos(gone[0], auth.sub);
         shopCache.at = 0; sendJson(res, 200, { deleted: true }); return;
       }
       const data = validateProduct(body);
-      const upd = await sb(q, 'PATCH', Object.assign({}, data, { updated_at: new Date().toISOString() }));
+      const beforeRows = await sb(q + '&select=*', 'GET');
+      const before = beforeRows && beforeRows[0];
+      if (!before) { sendJson(res, 404, { error: 'Product not found.' }); return; }
+      const upd = await writeItem(q, 'PATCH', Object.assign({}, data, { updated_at: new Date().toISOString() }));
       if (!upd || !upd[0]) { sendJson(res, 404, { error: 'Product not found.' }); return; }
+      // Clean up stored photos removed in this edit (best effort).
+      const kept = new Set(data.image_urls || []);
+      const oldUrls = new Set([...(Array.isArray(before.image_urls) ? before.image_urls : []), ...(before.image_url ? [before.image_url] : [])]);
+      for (const u of oldUrls) if (!kept.has(u)) await deleteStoredPhoto(u, auth.sub);
       shopCache.at = 0; sendJson(res, 200, { product: publicItem(upd[0]), live: true }); return;
     }
     sendJson(res, 404, { error: 'Not found' });
