@@ -19,6 +19,7 @@ small{color:#567}a{color:#075}
 </style></head><body><main>
 <h1>PayLater SG Supplier</h1>
 <p>Add your product — it shows in the PayLater shop <b>directly, no approval wait</b>.</p>
+<p><b>Commission 10%:</b> company keeps 10% of your price, you receive 90%. Example price S$100 → company S$10.00, you receive S$90.00.</p>
 <p><a href="/">← Back to shop</a></p>
 <div id="msg" class="msg"></div>
 
@@ -39,6 +40,7 @@ small{color:#567}a{color:#075}
 <label>Brand<input id="pBrand" maxlength="60"></label>
 <label>Category<input id="pCategory" maxlength="60" placeholder="Phone / Other"></label>
 <label>Price S$ *<input id="pPrice" type="number" min="1" max="100000" step="0.01"></label>
+<div id="commissionBox" style="background:#e6f6ec;border-radius:12px;padding:12px;margin:8px 0;font-weight:700">Price S$0.00 · Company commission (10%) S$0.00 · <span style="color:#075">You receive (90%) S$0.00</span></div>
 <label>Stock<input id="pStock" type="number" min="0" max="100000" step="1" value="1"></label>
 <label>Product photos (up to 6, first is main)</label>
 <label class="uploadBtn" for="pFile" id="uploadLabel">📷 Upload photos from phone (0/6)</label>
@@ -50,6 +52,7 @@ small{color:#567}a{color:#075}
 <label>Description<textarea id="pDesc" maxlength="600" rows="3"></textarea></label>
 <button id="saveBtn">Add product — go live now</button>
 <button class="ghost" id="cancelEdit" hidden>Cancel edit</button>
+<h3>My totals</h3><div id="totals">Loading…</div>
 <h3>My products</h3><div id="list"></div>
 </section>
 </main>
@@ -57,6 +60,9 @@ small{color:#567}a{color:#075}
 var token=localStorage.getItem('paylater_supplier_token')||'';
 var mode='signup', editingId=null, photos=[]; // {url} saved or {b64,preview} pending, max 6, first = main
 function el(id){return document.getElementById(id)}
+function money(n){return 'S$'+Number(n||0).toFixed(2)}
+function splitPrice(price){var cents=Math.round(Number(price)*100);if(!isFinite(cents)||cents<0)cents=0;var comm=Math.round(cents*0.10);return{price:cents/100,commission:comm/100,payout:(cents-comm)/100}}
+function updateCommission(){var sp=splitPrice(el('pPrice').value);el('commissionBox').textContent='Price '+money(sp.price)+' · Company commission (10%) '+money(sp.commission)+' · You receive (90%) '+money(sp.payout)}
 function show(text,ok){var m=el('msg');m.textContent=text;m.className='msg '+(ok?'ok':'err');m.style.display='block'}
 async function api(path,method,body){
   var r=await fetch(path,{method:method||'GET',headers:Object.assign({'Content-Type':'application/json'},token?{Authorization:'Bearer '+token}:{}),body:body?JSON.stringify(body):undefined});
@@ -109,6 +115,7 @@ el('pFile').addEventListener('change',async function(){
   }
   if(photos.length)show(photos.length+'/6 photo(s) ready — first is main. Tap Add product to upload and go live',1);
 });
+el('pPrice').addEventListener('input',updateCommission);
 el('toggleAuth').onclick=function(){mode=mode==='signup'?'login':'signup';
   el('authTitle').textContent=mode==='signup'?'Supplier sign up':'Supplier log in';
   el('authBtn').textContent=mode==='signup'?'Sign up':'Log in';
@@ -118,7 +125,22 @@ el('authBtn').onclick=async function(){
   token=j.token;localStorage.setItem('paylater_supplier_token',token);show('Welcome '+j.supplier.shopName,1);enter(j.supplier);}catch(e){show(e.message)}};
 el('logout').onclick=function(){token='';localStorage.removeItem('paylater_supplier_token');location.reload()};
 function enter(sup){el('authCard').hidden=true;el('portal').hidden=false;el('welcome').textContent=sup.shopName;load()}
+async function loadTotals(){
+  var box=el('totals');
+  try{var j=await api('/api/supplier/summary');box.textContent='';
+    var lines=['Products: '+j.productCount,
+      j.ordersAvailable?('Orders: '+j.orderCount+' · Total sales '+money(j.totalSales)):'Orders: setup pending',
+      'Company commission (10%): '+money(j.totalCommission),
+      'You receive / payout owed (90%): '+money(j.totalPayoutOwed),
+      'Payout is manual for now — company pays you separately, no auto transfer yet.'];
+    lines.forEach(function(t){var d=document.createElement('div');d.textContent=t;box.appendChild(d)});
+    (j.orders||[]).forEach(function(o){var d=document.createElement('div');var sm=document.createElement('small');
+      sm.textContent=(o.orderId||'')+' '+o.product+' · '+money(o.price)+' · commission '+money(o.commissionAmount)+' · you receive '+money(o.supplierPayout)+' · '+(o.status||'');
+      d.appendChild(sm);box.appendChild(d)});
+  }catch(e){box.textContent='Totals unavailable right now.'}
+}
 async function load(){
+  loadTotals();
   var j=await api('/api/supplier/products');var list=el('list');list.textContent='';
   if(!j.products.length){list.textContent='No products yet.';return}
   j.products.forEach(function(p){
@@ -128,18 +150,21 @@ async function load(){
     var t=document.createElement('div');
     var b=document.createElement('b');b.textContent=p.name;t.appendChild(b);
     t.appendChild(document.createElement('br'));
-    t.appendChild(document.createTextNode('S$'+Number(p.price).toFixed(2)+' · Stock '+p.stock+' · '+(p.category||'')));
+    var sp2=splitPrice(p.price);
+    t.appendChild(document.createTextNode('Price '+money(sp2.price)+' · Commission (10%) '+money(p.commissionAmount!=null?p.commissionAmount:sp2.commission)+' · You receive (90%) '+money(p.supplierPayout!=null?p.supplierPayout:sp2.payout)));
+    t.appendChild(document.createElement('br'));
+    t.appendChild(document.createTextNode('Stock '+p.stock+' · '+(p.category||'')));
     if(p.description){t.appendChild(document.createElement('br'));var sm=document.createElement('small');sm.textContent=p.description;t.appendChild(sm)}
     d.appendChild(t);
     var eb=document.createElement('button');eb.className='ghost';eb.textContent='Edit';
     eb.onclick=function(){editingId=p.rawId;el('formTitle').textContent='Edit product';el('saveBtn').textContent='Save changes — live now';el('cancelEdit').hidden=false;
-      photos=((p.images&&p.images.length)?p.images:(p.image?[p.image]:[])).slice(0,6).map(function(u){return{url:u}});el('pFile').value='';el('pImage').value='';renderThumbs();el('pName').value=p.name;el('pBrand').value=p.brand||'';el('pCategory').value=p.category||'';el('pPrice').value=p.price;el('pStock').value=p.stock;el('pDesc').value=p.description||'';scrollTo(0,0)};
+      photos=((p.images&&p.images.length)?p.images:(p.image?[p.image]:[])).slice(0,6).map(function(u){return{url:u}});el('pFile').value='';el('pImage').value='';renderThumbs();el('pName').value=p.name;el('pBrand').value=p.brand||'';el('pCategory').value=p.category||'';el('pPrice').value=p.price;updateCommission();el('pStock').value=p.stock;el('pDesc').value=p.description||'';scrollTo(0,0)};
     var db=document.createElement('button');db.className='danger';db.textContent='Delete';
     db.onclick=async function(){if(!confirm('Delete '+p.name+'?'))return;try{await api('/api/supplier/products/'+p.rawId,'DELETE');show('Deleted',1);load()}catch(e){show(e.message)}};
     d.appendChild(eb);d.appendChild(db);list.appendChild(d);
   });
 }
-el('cancelEdit').onclick=function(){clearPhotos();editingId=null;el('formTitle').textContent='Add product';el('saveBtn').textContent='Add product — go live now';el('cancelEdit').hidden=true};
+el('cancelEdit').onclick=function(){el('pPrice').value='';updateCommission();clearPhotos();editingId=null;el('formTitle').textContent='Add product';el('saveBtn').textContent='Add product — go live now';el('cancelEdit').hidden=true};
 el('saveBtn').onclick=async function(){
   el('saveBtn').disabled=true;
   var urls=[];
@@ -158,7 +183,7 @@ el('saveBtn').onclick=async function(){
     var savedCount=saved&&saved.product&&saved.product.images?saved.product.images.length:urls.length;
     if(urls.length>1&&savedCount<urls.length)show('Saved — live in shop with main photo. Extra photos setup pending, they will save after setup is done.',1);
     else show(wasEditing?'Saved — live in shop now':'Product live in shop now',1);
-    ['pName','pBrand','pCategory','pPrice','pDesc'].forEach(function(id){el(id).value=''});el('pStock').value=1;clearPhotos();load();
+    ['pName','pBrand','pCategory','pPrice','pDesc'].forEach(function(id){el(id).value=''});updateCommission();el('pStock').value=1;clearPhotos();load();
   }catch(e){show(e.message)}finally{el('saveBtn').disabled=false}};
 (async function(){
   try{var st=await api('/api/supplier/status');if(!st.ready)show('Supplier portal setup pending. Please try again later.')}catch(e){}

@@ -28,6 +28,23 @@ const TABLES = {
 };
 const ACTIONS = ['records.list', 'records.create', 'records.replace'];
 const MAX_BODY = 1024 * 1024;
+// Supplier commission (Jayson chose 2026-12-20): company keeps 10% of the
+// supplier product price, supplier receives 90%. Example S$100 -> company
+// S$10.00, supplier S$90.00. Always calculated on this server, never taken
+// from the client. Rounding: commission rounded to nearest cent, payout =
+// price - commission, so the two always add back to the price exactly.
+const COMMISSION_RATE = 0.10;
+function commissionSplit(price) {
+  const cents = Math.round(Number(price) * 100);
+  if (!Number.isFinite(cents) || cents < 0) return { price: 0, commissionRate: COMMISSION_RATE, commissionAmount: 0, supplierPayout: 0 };
+  const commissionCents = Math.round(cents * COMMISSION_RATE);
+  return {
+    price: cents / 100,
+    commissionRate: COMMISSION_RATE,
+    commissionAmount: commissionCents / 100,
+    supplierPayout: (cents - commissionCents) / 100,
+  };
+}
 
 function serverKey() {
   const secret = (process.env.SUPABASE_SECRET_KEY || '').trim();
@@ -63,6 +80,74 @@ async function sb(pathname, method, body) {
   return json;
 }
 
+// Stamp commission on a supplier order record, server-side only.
+// Client-sent commission/payout/supplier fields are stripped and replaced.
+// When the order carries a supplier product id (supplier-<uuid>, sent by
+// current checkout), the price, supplier id and shop name are taken from
+// the database product row, so a client cannot fake a lower price or a
+// different commission. Built-in (non-supplier) products get zero
+// commission fields. Old cached clients without a product id get a stamp
+// computed from the sent price, marked commissionVerified:false.
+async function stampSupplierOrder(value) {
+  const v = Object.assign({}, value);
+  delete v.commissionRate; delete v.commissionAmount; delete v.supplierPayout;
+  delete v.commissionVerified; delete v.isSupplierProduct;
+  const pid = String(v.productId || '');
+  const m = pid.match(/^supplier-([0-9a-fA-F-]{36})$/);
+  if (m) {
+    let row = null;
+    try {
+      const rows = await sb('paylater_supplier_items?select=*&id=eq.' + encodeURIComponent(m[1]), 'GET');
+      row = rows && rows[0];
+    } catch (e) { row = null; }
+    if (row) {
+      const split = commissionSplit(row.price);
+      v.isSupplierProduct = true;
+      v.commissionVerified = true;
+      v.supplierId = row.supplier_id;
+      v.supplierName = row.supplier_name || '';
+      v.product = row.name;
+      v.price = split.price;
+      v.commissionRate = split.commissionRate;
+      v.commissionAmount = split.commissionAmount;
+      v.supplierPayout = split.supplierPayout;
+      v.payoutStatus = 'Pending manual payout';
+      return v;
+    }
+    // Product id claims supplier but row not found: do not trust client.
+    v.isSupplierProduct = true;
+    v.commissionVerified = false;
+    delete v.supplierId; delete v.supplierName;
+    const split = commissionSplit(v.price);
+    v.price = split.price;
+    v.commissionRate = split.commissionRate;
+    v.commissionAmount = split.commissionAmount;
+    v.supplierPayout = split.supplierPayout;
+    v.payoutStatus = 'Pending manual payout';
+    return v;
+  }
+  if (pid) {
+    // Built-in catalogue product: no supplier, no commission.
+    v.isSupplierProduct = false;
+    v.commissionVerified = true;
+    delete v.supplierId; delete v.supplierName;
+    v.commissionRate = 0;
+    v.commissionAmount = 0;
+    v.supplierPayout = 0;
+    return v;
+  }
+  const split = commissionSplit(v.price);
+  v.isSupplierProduct = true;
+  v.commissionVerified = false;
+  delete v.supplierId; delete v.supplierName;
+  v.price = split.price;
+  v.commissionRate = split.commissionRate;
+  v.commissionAmount = split.commissionAmount;
+  v.supplierPayout = split.supplierPayout;
+  v.payoutStatus = 'Pending manual payout';
+  return v;
+}
+
 async function handleRecords(payload) {
   const action = payload && payload.action;
   const collection = payload && payload.collection;
@@ -79,14 +164,38 @@ async function handleRecords(payload) {
     throw new Error('A record value object is required.');
   }
   if (action === 'records.create') {
-    const created = await sb(table, 'POST', { data: value });
+    const data = collection === 'supplier_orders' ? await stampSupplierOrder(value) : value;
+    const created = await sb(table, 'POST', { data });
     const c = created[0];
     return { id: c.id, value: c.data, created_at: c.created_at };
   }
   // records.replace
   const id = String(payload.id || '');
   if (!/^[0-9a-fA-F-]{36}$/.test(id)) throw new Error('A valid record id is required.');
-  const upd = await sb(table + '?id=eq.' + encodeURIComponent(id), 'PATCH', { data: value });
+  let data = value;
+  if (collection === 'supplier_orders') {
+    // Status updates (Shipped/Delivered) must not rewrite money fields:
+    // preserve the server-stamped commission/supplier/price from the
+    // existing record, ignore whatever the client sends for them.
+    try {
+      const rows = await sb(table + '?select=id,data&id=eq.' + encodeURIComponent(id), 'GET');
+      const old = rows && rows[0] && rows[0].data;
+      if (old) {
+        data = Object.assign({}, value);
+        ['isSupplierProduct', 'commissionVerified', 'commissionRate', 'commissionAmount',
+         'supplierPayout', 'supplierId', 'supplierName', 'productId', 'product', 'price',
+         'payoutStatus'].forEach((k) => {
+          if (k in old) data[k] = old[k]; else delete data[k];
+        });
+      } else {
+        data = await stampSupplierOrder(value);
+      }
+    } catch (e) {
+      if (isMissingTable(e)) throw e;
+      data = await stampSupplierOrder(value);
+    }
+  }
+  const upd = await sb(table + '?id=eq.' + encodeURIComponent(id), 'PATCH', { data });
   if (!upd || !upd[0]) throw new Error('Record not found.');
   const u = upd[0];
   return { id: u.id, value: u.data, created_at: u.created_at };
@@ -206,11 +315,15 @@ function readToken(req) {
   } catch (e) { return null; }
 }
 function publicItem(row) {
+  const split = commissionSplit(row.price);
   return {
     id: 'supplier-' + row.id, rawId: row.id, supplierId: row.supplier_id,
     supplierName: row.supplier_name || '', name: row.name, brand: row.brand || '',
     category: row.category || 'Supplier', description: row.description || '',
-    price: Number(row.price), stock: row.stock,
+    price: split.price, stock: row.stock,
+    commissionRate: split.commissionRate,
+    commissionAmount: split.commissionAmount,
+    supplierPayout: split.supplierPayout,
     image: (Array.isArray(row.image_urls) && row.image_urls[0]) || row.image_url || null,
     images: (Array.isArray(row.image_urls) && row.image_urls.length ? row.image_urls.slice(0, 6) : (row.image_url ? [row.image_url] : [])),
     created_at: row.created_at,
@@ -333,7 +446,7 @@ async function handleSupplier(req, res, pathname, body) {
         let multiPhotoReady = false;
         try { await sb(SUPPLIER_ITEMS + '?select=image_urls&limit=1', 'GET'); multiPhotoReady = true; }
         catch (e) { multiPhotoReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6 });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -364,6 +477,44 @@ async function handleSupplier(req, res, pathname, body) {
     if (!auth) { sendJson(res, 401, { error: 'Please log in again.' }); return; }
     if (pathname === '/api/supplier/me') {
       sendJson(res, 200, { supplier: { id: auth.sub, email: auth.email, shopName: auth.shopName } }); return;
+    }
+    if (pathname === '/api/supplier/summary' && req.method === 'GET') {
+      // Supplier totals: products, orders, commission, payout owed.
+      // Orders live in paylater_supplier_orders (jsonb data); if that
+      // table is not created yet, totals degrade to products only.
+      const prows = await sb(SUPPLIER_ITEMS + '?select=id,price&supplier_id=eq.' + encodeURIComponent(auth.sub), 'GET');
+      let ordersAvailable = true;
+      let orows = [];
+      try {
+        orows = await sb('paylater_supplier_orders?select=id,data,created_at&data->>supplierId=eq.' +
+          encodeURIComponent(auth.sub) + '&order=created_at.desc&limit=500', 'GET');
+      } catch (e) {
+        if (isMissingTable(e)) { ordersAvailable = false; orows = []; } else throw e;
+      }
+      let salesCents = 0, commissionCents = 0, payoutCents = 0;
+      const orders = (orows || []).map((r) => {
+        const d = r.data || {};
+        salesCents += Math.round(Number(d.price || 0) * 100);
+        commissionCents += Math.round(Number(d.commissionAmount || 0) * 100);
+        payoutCents += Math.round(Number(d.supplierPayout || 0) * 100);
+        return {
+          orderId: d.orderId || '', product: d.product || '', price: Number(d.price || 0),
+          commissionAmount: Number(d.commissionAmount || 0), supplierPayout: Number(d.supplierPayout || 0),
+          status: d.status || '', payoutStatus: d.payoutStatus || 'Pending manual payout',
+          created_at: r.created_at,
+        };
+      });
+      sendJson(res, 200, {
+        commissionRate: COMMISSION_RATE,
+        productCount: (prows || []).length,
+        ordersAvailable,
+        orderCount: orders.length,
+        totalSales: salesCents / 100,
+        totalCommission: commissionCents / 100,
+        totalPayoutOwed: payoutCents / 100,
+        orders: orders.slice(0, 20),
+      });
+      return;
     }
     if (pathname === '/api/supplier/upload-photo' && req.method === 'POST') {
       await handlePhotoUpload(req, res, auth, body); return;
