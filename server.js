@@ -132,7 +132,8 @@ function validateProduct(body) {
   if (!Number.isInteger(stock) || stock < 0 || stock > 100000) throw new Error('Stock must be a whole number 0 to 100,000.');
   if (imageUrl) {
     let u; try { u = new URL(imageUrl); } catch (e) { throw new Error('Photo URL is not valid.'); }
-    if (u.protocol !== 'https:') throw new Error('Photo URL must start with https://');
+    const ownPhoto = imageUrl.startsWith(SUPABASE_URL + '/storage/v1/object/public/supplier-photos/');
+    if (u.protocol !== 'https:' && !ownPhoto) throw new Error('Photo URL must start with https://');
     imageUrl = u.toString();
   }
   return { name, brand, category, description, price, stock, image_url: imageUrl || null };
@@ -187,6 +188,91 @@ function publicItem(row) {
     created_at: row.created_at,
   };
 }
+
+// --- Supplier photo upload (2026-12-20): phone gallery/camera photo,
+// resized/compressed in the browser, stored in Supabase Storage bucket
+// 'supplier-photos' (public READ only; writes only from this server with
+// the secret key, no storage policies for anon/authenticated).
+// Bucket SQL prepared for Jayson to approve/run; until it exists upload
+// returns setup-pending and photo URL still works, shop unaffected.
+const PHOTO_BUCKET = 'supplier-photos';
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+function photoPublicUrl(objectPath) {
+  return SUPABASE_URL + '/storage/v1/object/public/' + PHOTO_BUCKET + '/' + objectPath;
+}
+async function storageRequest(method, objectPath, buffer, contentType) {
+  const { key } = serverKey();
+  if (!key) throw new Error('Server database key is not set in Render yet.');
+  const r = await fetch(SUPABASE_URL + '/storage/v1/object/' + PHOTO_BUCKET + '/' + objectPath, {
+    method,
+    headers: {
+      apikey: key,
+      Authorization: 'Bearer ' + key,
+      ...(buffer ? { 'Content-Type': contentType, 'x-upsert': 'false', 'Cache-Control': '31536000' } : {}),
+    },
+    body: buffer || undefined,
+  });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch (e) {}
+  if (!r.ok) {
+    const msg = (json && (json.message || json.error)) || ('Storage request failed (' + r.status + ')');
+    const err = new Error(msg);
+    err.status = r.status;
+    err.code = json && (json.error || json.code);
+    throw err;
+  }
+  return json;
+}
+function isMissingBucket(e) {
+  return e && (e.status === 404 || e.code === 'Bucket not found' ||
+    /bucket not found/i.test(e.message || ''));
+}
+function sniffImage(buf) {
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { ext: 'jpg', type: 'image/jpeg' };
+  if (buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return { ext: 'png', type: 'image/png' };
+  if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return { ext: 'webp', type: 'image/webp' };
+  return null;
+}
+async function handlePhotoUpload(req, res, auth, body) {
+  if (!rateLimit('upload:' + auth.sub, 60, 3600 * 1000)) { sendJson(res, 429, { error: 'Too many photo uploads. Try again later.' }); return; }
+  // Client sends { dataBase64 } after resizing to max 1200px JPEG.
+  // Filename is never accepted or used.
+  const b64 = String((body && body.dataBase64) || '').replace(/^data:image\/[a-z+]+;base64,/i, '');
+  if (!b64 || b64.length > Math.ceil(MAX_PHOTO_BYTES * 4 / 3) + 1024) {
+    sendJson(res, 400, { error: 'Photo is too large. Please choose a smaller photo.' }); return;
+  }
+  let buf;
+  try { buf = Buffer.from(b64, 'base64'); } catch (e) { buf = Buffer.alloc(0); }
+  if (!buf.length || buf.length > MAX_PHOTO_BYTES) {
+    sendJson(res, 400, { error: 'Photo is too large. Please choose a smaller photo.' }); return;
+  }
+  const kind = sniffImage(buf);
+  if (!kind) { sendJson(res, 400, { error: 'Photo must be JPG, PNG or WebP.' }); return; }
+  if (!/^[0-9a-fA-F-]{36}$/.test(auth.sub)) { sendJson(res, 401, { error: 'Please log in again.' }); return; }
+  const objectPath = auth.sub + '/' + crypto.randomUUID() + '.' + kind.ext;
+  try {
+    await storageRequest('POST', objectPath, buf, kind.type);
+  } catch (e) {
+    if (isMissingBucket(e)) {
+      sendJson(res, 503, { error: 'Photo upload setup pending. Please use a photo URL for now, or try again later.', setupPending: true, photoSetupPending: true });
+      return;
+    }
+    throw e;
+  }
+  sendJson(res, 200, { imageUrl: photoPublicUrl(objectPath), path: objectPath });
+}
+async function deleteStoredPhoto(imageUrl, supplierId) {
+  // Best effort only; never blocks product delete.
+  try {
+    const prefix = photoPublicUrl(supplierId + '/');
+    if (!imageUrl || !String(imageUrl).startsWith(prefix)) return;
+    const objectPath = String(imageUrl).slice(photoPublicUrl('').length);
+    if (!/^[0-9a-fA-F-]{36}\/[0-9a-fA-F-]{36}\.(jpg|png|webp)$/.test(objectPath)) return;
+    await storageRequest('DELETE', objectPath, null, null);
+  } catch (e) { /* orphan photo is harmless; product delete already done */ }
+}
+
 let shopCache = { at: 0, items: [] };
 async function supplierShopItems() {
   if (Date.now() - shopCache.at < 20000) return shopCache.items;
@@ -202,7 +288,16 @@ async function handleSupplier(req, res, pathname, body) {
   const ip = req.socket.remoteAddress || 'unknown';
   try {
     if (pathname === '/api/supplier/status') {
-      try { await sb(SUPPLIERS + '?select=id&limit=1', 'GET'); sendJson(res, 200, { ready: true }); }
+      try {
+        await sb(SUPPLIERS + '?select=id&limit=1', 'GET');
+        let photoReady = false;
+        try {
+          const { key } = serverKey();
+          const br = await fetch(SUPABASE_URL + '/storage/v1/bucket/' + PHOTO_BUCKET, { headers: { apikey: key, Authorization: 'Bearer ' + key } });
+          photoReady = br.ok;
+        } catch (e) { photoReady = false; }
+        sendJson(res, 200, { ready: true, photoReady });
+      }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
     }
@@ -233,6 +328,9 @@ async function handleSupplier(req, res, pathname, body) {
     if (pathname === '/api/supplier/me') {
       sendJson(res, 200, { supplier: { id: auth.sub, email: auth.email, shopName: auth.shopName } }); return;
     }
+    if (pathname === '/api/supplier/upload-photo' && req.method === 'POST') {
+      await handlePhotoUpload(req, res, auth, body); return;
+    }
     const itemMatch = pathname.match(/^\/api\/supplier\/products\/([0-9a-fA-F-]{36})$/);
     if (pathname === '/api/supplier/products' && req.method === 'GET') {
       const rows = await sb(SUPPLIER_ITEMS + '?select=*&supplier_id=eq.' + encodeURIComponent(auth.sub) + '&order=created_at.desc', 'GET');
@@ -252,6 +350,7 @@ async function handleSupplier(req, res, pathname, body) {
       if (req.method === 'DELETE') {
         const gone = await sb(q, 'DELETE');
         if (!gone || !gone[0]) { sendJson(res, 404, { error: 'Product not found.' }); return; }
+        await deleteStoredPhoto(gone[0].image_url, auth.sub);
         shopCache.at = 0; sendJson(res, 200, { deleted: true }); return;
       }
       const data = validateProduct(body);
@@ -319,7 +418,8 @@ const server = http.createServer((req, res) => {
   }
   if (pathname.startsWith('/api/supplier/')) {
     if (req.method === 'GET') { handleSupplier(req, res, pathname, {}); return; }
-    readJsonBody(req, res, 64 * 1024, (body) => handleSupplier(req, res, pathname, body));
+    const limit = pathname === '/api/supplier/upload-photo' ? 3 * 1024 * 1024 : 64 * 1024;
+    readJsonBody(req, res, limit, (body) => handleSupplier(req, res, pathname, body));
     return;
   }
   if (pathname.startsWith('/api/')) { sendJson(res, 404, { error: 'Not found' }); return; }
