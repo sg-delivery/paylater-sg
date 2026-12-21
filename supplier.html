@@ -40,6 +40,7 @@ small{color:#567}a{color:#075}
 
 <section class="card" id="portal" hidden>
 <h2 id="welcome"></h2>
+<a href="/orders.html" style="display:block;text-align:center;background:#c0392b;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">📦 My Orders <span class="badge" id="orderBadgeTop" hidden style="background:#fff;color:#c0392b"></span></a>
 <button class="ghost" id="logout">Log out</button>
 <h3 id="formTitle">Add product</h3>
 <label>Product name *<input id="pName" maxlength="120"></label>
@@ -159,12 +160,13 @@ async function loadOrders(){
     var j=await api('/api/supplier/orders');
     var badge=el('orderBadge');
     if(j.setupPending||j.ordersAvailable===false){
-      badge.hidden=true;
+      badge.hidden=true;var bt0=el('orderBadgeTop');if(bt0)bt0.hidden=true;
       box.textContent='Orders setup pending — order saving is not switched on yet. Customer orders still come by email for now.';
       return;
     }
     var n=j.newCount||0;
     badge.hidden=n===0;badge.textContent=n+' NEW';
+    var bt=el('orderBadgeTop');if(bt){bt.hidden=n===0;bt.textContent=n+' NEW'}
     if(lastNewCount!==null&&n>lastNewCount){notifyNewOrders(n);show('🔔 '+n+' new order(s) — see My orders below',1)}
     if(n===0)document.title='PayLater SG — Supplier Portal';
     lastNewCount=n;
