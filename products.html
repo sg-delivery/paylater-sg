@@ -5,7 +5,7 @@
 <style>
 *{box-sizing:border-box}
 body{font-family:system-ui,sans-serif;background:#f3f7f4;margin:0;padding:16px;color:#122}
-main{max-width:980px;margin:auto}h1{font-size:26px;margin:8px 0 4px}
+main{max-width:1280px;margin:auto}h1{font-size:26px;margin:8px 0 4px}
 .msg{padding:12px;border-radius:12px;margin:12px 0;display:none}.err{background:#fdecea;color:#900}.ok{background:#e6f6ec;color:#064}
 small{color:#567}a{color:#075}
 .addbtn{display:block;text-align:center;background:#0a7a42;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:12px 0;font-size:17px}
@@ -41,6 +41,19 @@ body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
 .supplier-bottom-nav a.active svg{background:#e6f6ec;border-radius:999px;padding:3px 12px;width:28px;height:22px}
 .supplier-bottom-nav a:focus-visible{outline:3px solid #0a7a42;outline-offset:-3px}
 @media print{.supplier-bottom-nav{display:none}body{padding-bottom:16px!important}}
+
+/* Wide laptop layout (all supplier pages, like Products) — phone unchanged */
+main{max-width:1280px}
+@media(min-width:900px){
+body{padding:24px 32px}
+h1{font-size:32px}
+.card{padding:24px}
+.supplier-bottom-nav-inner{max-width:1280px}
+}
+
+@media(min-width:900px){
+.grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px}
+}
 </style></head><body><main>
 <h1>🛍️ My Products</h1>
 <p id="shopLine"><small>Loading…</small></p>
