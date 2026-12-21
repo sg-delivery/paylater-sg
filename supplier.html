@@ -34,6 +34,16 @@ body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
 .supplier-bottom-nav a.active svg{background:#e6f6ec;border-radius:999px;padding:3px 12px;width:28px;height:22px}
 .supplier-bottom-nav a:focus-visible{outline:3px solid #0a7a42;outline-offset:-3px}
 @media print{.supplier-bottom-nav{display:none}body{padding-bottom:16px!important}}
+
+/* Bank name auto-search dropdown (Singapore banks) */
+.bank-search{position:relative}
+.bank-suggestions{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:1200;background:#fff;border:1px solid #b9d2c0;border-radius:12px;box-shadow:0 10px 28px rgba(0,0,0,.16);max-height:264px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.bank-suggestions[hidden]{display:none}
+.bank-suggestion{display:block;width:100%;box-sizing:border-box;text-align:left;background:#fff;color:#122;border:0;border-bottom:1px solid #eef3ef;border-radius:0;padding:13px 14px;margin:0;font-size:16px;font-weight:700;cursor:pointer}
+.bank-suggestion:last-child{border-bottom:0}
+.bank-suggestion small{display:block;font-weight:400;margin-top:2px}
+.bank-suggestion.active,.bank-suggestion:hover{background:#e6f6ec}
+.bank-none{padding:13px 14px;color:#567;font-size:15px}
 </style></head><body><main>
 <h1>PayLater SG Supplier</h1>
 <p>Add your product — it shows in the PayLater shop <b>directly, no approval wait</b>.</p>
@@ -104,7 +114,12 @@ body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
 <h3>🏦 Bank account for cash out</h3>
 <p><small>Company transfers your cash out to this bank account manually — no auto transfer. Your full account number is never shown on this page, only the last 4 digits.</small></p>
 <div id="bankCurrent"></div>
-<label>Bank name *<input id="bankName" placeholder="DBS / OCBC / UOB / POSB…" autocomplete="off"></label>
+<label>Bank name *</label>
+<div class="bank-search">
+<input id="bankName" placeholder="Type to search — DBS / OCBC / UOB / POSB…" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="bankSuggestions" aria-autocomplete="list">
+<div id="bankSuggestions" class="bank-suggestions" role="listbox" hidden></div>
+</div>
+<small>Type bank name, tap to select. All Singapore banks inside.</small>
 <label>Account holder name *<input id="bankHolder" placeholder="Name on bank account" autocomplete="off"></label>
 <label>Account number *<input id="bankAccount" inputmode="numeric" placeholder="Bank account number" autocomplete="off"></label>
 <button id="saveBank" type="button">Save bank account</button>
@@ -494,6 +509,178 @@ async function loadWallet(){
   try{renderWallet(await api('/api/supplier/wallet'))}
   catch(e){el('wallet').textContent='Wallet unavailable right now.';el('walletHistory').textContent=''}
 }
+/* Bank name auto-search: Singapore banks list (Jayson 2026-12-21) */
+var SG_BANKS=[
+ ['DBS Bank','DBS'],['POSB','POSB Post Office Savings Bank DBS'],
+ ['OCBC Bank','OCBC Oversea-Chinese Banking Corporation'],
+ ['UOB','UOB United Overseas Bank'],
+ ['Standard Chartered Bank','StanChart SCB'],
+ ['HSBC Singapore','HSBC Hong Kong and Shanghai Banking Corporation'],
+ ['Citibank Singapore','Citi Citibank'],
+ ['Maybank Singapore','Maybank Malayan Banking'],
+ ['CIMB Bank Singapore','CIMB'],
+ ['RHB Bank Singapore','RHB'],
+ ['Trust Bank Singapore','Trust'],
+ ['GXS Bank','GXS Grab Singtel'],
+ ['MariBank','MariBank Sea Shopee'],
+ ['ANEXT Bank','ANEXT Ant'],
+ ['Green Link Digital Bank','GLDB Green Link'],
+ ['Bank of China Singapore','BOC Bank of China'],
+ ['ICBC Singapore','ICBC Industrial and Commercial Bank of China'],
+ ['China Construction Bank Singapore','CCB China Construction'],
+ ['Agricultural Bank of China Singapore','ABC Agricultural Bank of China'],
+ ['Bank of Communications Singapore','BOCOM Bank of Communications'],
+ ['Bank of East Asia Singapore','BEA Bank of East Asia'],
+ ['HL Bank','HL Hong Leong Bank'],
+ ['Bangkok Bank Singapore','Bangkok Bank'],
+ ['Kasikornbank Singapore','KBank Kasikorn'],
+ ['Indian Overseas Bank Singapore','IOB Indian Overseas'],
+ ['State Bank of India Singapore','SBI State Bank of India'],
+ ['Bank of India Singapore','BOI Bank of India'],
+ ['UCO Bank Singapore','UCO'],
+ ['ICICI Bank Singapore','ICICI'],
+ ['Axis Bank Singapore','Axis'],
+ ['Mizuho Bank Singapore','Mizuho'],
+ ['MUFG Bank Singapore','MUFG Mitsubishi UFJ'],
+ ['Sumitomo Mitsui Banking Corporation (SMBC)','SMBC Sumitomo Mitsui'],
+ ['ANZ Singapore','ANZ Australia and New Zealand'],
+ ['National Australia Bank Singapore','NAB National Australia'],
+ ['Westpac Singapore','Westpac'],
+ ['Commonwealth Bank Singapore','CBA CommBank Commonwealth'],
+ ['BNP Paribas Singapore','BNP Paribas'],
+ ['Deutsche Bank Singapore','Deutsche'],
+ ['JPMorgan Chase Bank Singapore','JPMorgan Chase'],
+ ['Bank of America Singapore','BofA Bank of America'],
+ ['Barclays Bank Singapore','Barclays'],
+ ['UBS Singapore','UBS'],
+ ['Goldman Sachs Singapore','Goldman Sachs'],
+ ['Morgan Stanley Singapore','Morgan Stanley'],
+ ['ING Bank Singapore','ING'],
+ ['ABN AMRO Bank Singapore','ABN AMRO'],
+ ['Rabobank Singapore','Rabobank'],
+ ['Commerzbank Singapore','Commerzbank'],
+ ['Societe Generale Singapore','Societe Generale SocGen'],
+ ['Credit Agricole Singapore','Credit Agricole'],
+ ['Natixis Singapore','Natixis'],
+ ['KEB Hana Bank Singapore','KEB Hana'],
+ ['Woori Bank Singapore','Woori'],
+ ['Shinhan Bank Singapore','Shinhan'],
+ ['Bank Mandiri Singapore','Mandiri'],
+ ['Bank Negara Indonesia Singapore','BNI Bank Negara Indonesia'],
+ ['Philippine National Bank Singapore','PNB Philippine National'],
+ ['Metrobank Singapore','Metrobank Metropolitan Bank'],
+ ['CTBC Bank Singapore','CTBC'],
+ ['E.SUN Bank Singapore','E.SUN ESUN'],
+ ['First Commercial Bank Singapore','First Commercial'],
+ ['Mega International Commercial Bank Singapore','Mega International'],
+ ['Taipei Fubon Bank Singapore','Taipei Fubon'],
+ ['Cathay United Bank Singapore','Cathay United'],
+ ['Land Bank of Taiwan Singapore','Land Bank of Taiwan'],
+ ['Taiwan Business Bank Singapore','Taiwan Business'],
+ ['Hua Nan Commercial Bank Singapore','Hua Nan'],
+ ['Chang Hwa Commercial Bank Singapore','Chang Hwa'],
+ ['Qatar National Bank Singapore','QNB Qatar National'],
+ ['Emirates NBD Singapore','Emirates NBD'],
+ ['First Abu Dhabi Bank Singapore','FAB First Abu Dhabi'],
+ ['Mashreq Bank Singapore','Mashreq'],
+ ['Standard Bank Singapore','Standard Bank'],
+ ['Toronto-Dominion Bank Singapore','TD Toronto Dominion'],
+ ['Royal Bank of Canada Singapore','RBC Royal Bank of Canada'],
+ ['Bank of Nova Scotia Singapore','Scotiabank Bank of Nova Scotia'],
+ ['Wells Fargo Bank Singapore','Wells Fargo'],
+ ['State Street Bank Singapore','State Street'],
+ ['Northern Trust Singapore','Northern Trust'],
+ ['Bank of New York Mellon Singapore','BNY Bank of New York Mellon'],
+ ['Handelsbanken Singapore','Handelsbanken'],
+ ['Nordea Bank Singapore','Nordea'],
+ ['Skandinaviska Enskilda Banken (SEB) Singapore','SEB Skandinaviska'],
+ ['Danske Bank Singapore','Danske'],
+ ['DNB Bank Singapore','DNB'],
+ ['Lloyds Bank Singapore','Lloyds'],
+ ['NatWest Singapore','NatWest'],
+ ['Intesa Sanpaolo Singapore','Intesa Sanpaolo'],
+ ['UniCredit Bank Singapore','UniCredit'],
+ ['Banco Santander Singapore','Santander'],
+ ['BBVA Singapore','BBVA'],
+ ['CaixaBank Singapore','CaixaBank'],
+ ['Erste Group Bank Singapore','Erste'],
+ ['Raiffeisen Bank Singapore','Raiffeisen'],
+ ['Zuercher Kantonalbank Singapore','ZKB Zuercher Kantonalbank'],
+ ['Julius Baer Singapore','Julius Baer'],
+ ['LGT Bank Singapore','LGT'],
+ ['EFG Bank Singapore','EFG'],
+ ['VP Bank Singapore','VP Bank'],
+ ['Union Bancaire Privee (UBP) Singapore','UBP Union Bancaire Privee'],
+ ['Bank J. Safra Sarasin Singapore','Safra Sarasin'],
+ ['Pictet Singapore','Pictet'],
+ ['Lombard Odier Singapore','Lombard Odier'],
+ ['Coutts Singapore','Coutts'],
+ ['Arbuthnot Latham Singapore','Arbuthnot Latham']
+];
+function bankNorm(s){return String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'')}
+function bankMatches(q){
+  q=bankNorm(q);
+  if(!q)return SG_BANKS.slice();
+  var starts=[],contains=[];
+  SG_BANKS.forEach(function(b){
+    var name=bankNorm(b[0]),alias=bankNorm(b[1]);
+    if(name.indexOf(q)===0||alias.indexOf(q)===0)starts.push(b);
+    else if(name.indexOf(q)>-1||alias.indexOf(q)>-1)contains.push(b);
+  });
+  return starts.concat(contains);
+}
+(function initBankSearch(){
+  var input=el('bankName'),box=el('bankSuggestions');
+  if(!input||!box)return;
+  var activeIndex=-1,current=[];
+  function close(){box.hidden=true;box.textContent='';activeIndex=-1;current=[];input.setAttribute('aria-expanded','false')}
+  function choose(bank){
+    input.value=bank[0];close();
+    var holder=el('bankHolder');if(holder)holder.focus();
+  }
+  function paint(){
+    box.textContent='';
+    if(!current.length){
+      var none=document.createElement('div');none.className='bank-none';
+      none.textContent='No bank found — check spelling, or type full bank name.';
+      box.appendChild(none);
+    }
+    current.forEach(function(bank,i){
+      var btn=document.createElement('button');
+      btn.type='button';btn.className='bank-suggestion'+(i===activeIndex?' active':'');
+      btn.setAttribute('role','option');btn.setAttribute('aria-selected',i===activeIndex?'true':'false');
+      btn.textContent=bank[0];
+      var sm=document.createElement('small');sm.textContent=bank[1];btn.appendChild(sm);
+      btn.addEventListener('mousedown',function(e){e.preventDefault();choose(bank)});
+      btn.addEventListener('click',function(e){e.preventDefault();choose(bank)});
+      box.appendChild(btn);
+    });
+    box.hidden=false;input.setAttribute('aria-expanded','true');
+    var active=box.querySelector('.bank-suggestion.active');
+    if(active)active.scrollIntoView({block:'nearest'});
+  }
+  function open(){current=bankMatches(input.value);if(activeIndex>=current.length)activeIndex=current.length-1;paint()}
+  input.addEventListener('focus',open);
+  input.addEventListener('click',open);
+  input.addEventListener('input',function(){activeIndex=-1;open()});
+  input.addEventListener('keydown',function(e){
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      e.preventDefault();
+      if(box.hidden)open();
+      if(!current.length)return;
+      activeIndex=e.key==='ArrowDown'
+        ?Math.min(activeIndex+1,current.length-1)
+        :Math.max(activeIndex-1,0);
+      paint();
+    }else if(e.key==='Enter'&&!box.hidden&&current.length){
+      e.preventDefault();choose(current[activeIndex>=0?activeIndex:0]);
+    }else if(e.key==='Escape'){close()}
+  });
+  input.addEventListener('blur',function(){setTimeout(close,150)});
+  document.addEventListener('click',function(e){
+    if(!e.target.closest||!e.target.closest('.bank-search'))close();
+  });
+})();
 el('saveBank').onclick=async function(){
   try{var j=await api('/api/supplier/me','PATCH',{bankName:el('bankName').value,bankAccountHolder:el('bankHolder').value,bankAccountNumber:el('bankAccount').value});
     el('bankAccount').value='';renderProfile(j.supplier);show('Bank account saved ✅ '+j.supplier.bankAccountMasked,1);loadWallet()}
