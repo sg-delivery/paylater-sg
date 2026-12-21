@@ -39,7 +39,8 @@ body{padding-bottom:86px}
 .sheet{background:#fff;width:100%;max-width:520px;max-height:92vh;overflow:auto;border-radius:20px 20px 0 0;padding:20px}
 @media(min-width:640px){.modal{align-items:center}.sheet{border-radius:20px}}
 .sheet h2{margin:0 0 6px;font-size:22px}.sheet label{display:block;font-weight:800;margin:14px 0 6px}
-.sheet input[type=text],.sheet input[type=tel],.sheet input[type=number]{width:100%;padding:12px;border:1px solid #cfd8cf;border-radius:12px;font-size:16px}
+.sheet input[type=text],.sheet input[type=tel],.sheet input[type=number],.sheet textarea{width:100%;padding:12px;border:1px solid #cfd8cf;border-radius:12px;font-size:16px;font-family:inherit}
+.sheet textarea{min-height:64px;resize:vertical}
 .age{display:flex;gap:10px;align-items:flex-start;background:#fff3cd;border:1px solid #e6c65c;border-radius:12px;padding:12px;margin-top:16px;font-weight:700}
 .age input{width:22px;height:22px;flex:none}
 .send{display:block;width:100%;margin-top:16px;background:#0a7a3d;color:#fff;border:0;border-radius:12px;padding:15px;font-size:17px;font-weight:900;cursor:pointer}
@@ -66,6 +67,12 @@ body{padding-bottom:86px}
   <input id="buyName" type="text" autocomplete="name" placeholder="Name">
   <label for="buyPhone">Mobile number</label>
   <input id="buyPhone" type="tel" autocomplete="tel" placeholder="8xxx xxxx">
+  <label for="buyAddress">Delivery address</label>
+  <textarea id="buyAddress" autocomplete="street-address" placeholder="Block / street name, building"></textarea>
+  <label for="buyPostal">Postal code</label>
+  <input id="buyPostal" type="text" autocomplete="postal-code" inputmode="numeric" maxlength="6" placeholder="6-digit postal code">
+  <label for="buyUnit">Unit / Level (optional)</label>
+  <input id="buyUnit" type="text" autocomplete="address-line2" placeholder="e.g. #05-123">
   <div class="age"><input id="buyAge" type="checkbox"><span>I confirm I am 18 years old or above.</span></div>
   <button id="buySend" class="send" disabled>Send order enquiry</button>
   <button id="buyCancel" class="cancel">Cancel</button>
@@ -114,7 +121,7 @@ function render(){
 function buyReady(){
  const has=buyMode==='cart'?cart.length>0:!!buyItem;
  const qtyOk=buyMode==='cart'||Number(document.getElementById('buyQty').value)>=1;
- const ok=has&&qtyOk&&document.getElementById('buyAge').checked&&document.getElementById('buyName').value.trim()&&document.getElementById('buyPhone').value.trim().length>=8;
+ const ok=has&&qtyOk&&document.getElementById('buyAge').checked&&document.getElementById('buyName').value.trim()&&document.getElementById('buyPhone').value.trim().length>=8&&document.getElementById('buyAddress').value.trim()&&/^\d{6}$/.test(document.getElementById('buyPostal').value.trim());
  document.getElementById('buySend').disabled=!ok;
 }
 function openBuy(p,mode){
@@ -141,7 +148,7 @@ function openBuy(p,mode){
  document.getElementById('buyModal').classList.add('open');
 }
 function closeBuy(){document.getElementById('buyModal').classList.remove('open');}
-['buyQty','buyName','buyPhone','buyAge'].forEach(id=>document.getElementById(id).addEventListener('input',buyReady));
+['buyQty','buyName','buyPhone','buyAddress','buyPostal','buyUnit','buyAge'].forEach(id=>document.getElementById(id).addEventListener('input',buyReady));
 document.getElementById('buyAge').addEventListener('change',buyReady);
 document.getElementById('buyCancel').onclick=closeBuy;
 document.getElementById('buyModal').addEventListener('click',e=>{if(e.target.id==='buyModal')closeBuy();});
@@ -166,7 +173,7 @@ document.getElementById('buySend').onclick=()=>{
    lines=['I want to buy now (full price):',buyItem.name,'Quantity: '+qty,'Full listed price: S$'+total.toFixed(2)];
   }
  }
- const body=['Hi SG ROCK MART / PayLater SG,','',...lines,'','This is an order enquiry only, no payment taken. Please confirm stock and final price before order/payment.','I confirm I am 18 years old or above. Age check on delivery.','','Name: '+document.getElementById('buyName').value.trim(),'Mobile: '+document.getElementById('buyPhone').value.trim()].join('\n');
+ const body=['Hi SG ROCK MART / PayLater SG,','',...lines,'','This is an order enquiry only, no payment taken. Please confirm stock and final price before order/payment.','I confirm I am 18 years old or above. Age check on delivery.','','Name: '+document.getElementById('buyName').value.trim(),'Mobile: '+document.getElementById('buyPhone').value.trim(),'Delivery address: '+document.getElementById('buyAddress').value.trim(),'Postal code: '+document.getElementById('buyPostal').value.trim(),'Unit / Level: '+(document.getElementById('buyUnit').value.trim()||'-')].join('\n');
  location.href='mailto:adminsgdelivery@gmail.com?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
 };
 fetch('/api/supplier-products').then(r=>r.json()).then(d=>{
