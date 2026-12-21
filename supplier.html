@@ -79,6 +79,7 @@ body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
 </div>
 <a href="/orders.html" style="display:block;text-align:center;background:#c0392b;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">📦 My Orders <span class="badge" id="orderBadgeTop" hidden style="background:#fff;color:#c0392b"></span></a>
 <a href="/wallet.html" style="display:block;text-align:center;background:#0a7a42;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">👛 My Wallet · History · Bank · Cash Out</a>
+<a href="/products.html" style="display:block;text-align:center;background:#071426;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">🛍️ My Products</a>
 <button class="ghost" id="logout">Log out</button>
 <span id="products" class="supplier-anchor"></span>
 <h3 id="formTitle">Add product</h3>
@@ -131,7 +132,7 @@ body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
 <h3>🧾 Wallet history</h3>
 <div id="walletHistory">Loading…</div>
 <h3>My totals</h3><div id="totals">Loading…</div>
-<h3>My products</h3><div id="list"></div>
+<h3>My products</h3><p><a href="/products.html" style="font-weight:900">🛍️ Open My Products page (grid view)</a></p><div id="list"></div>
 </section>
 </main>
 <script>
@@ -713,11 +714,16 @@ async function loadTotals(){
       d.appendChild(sm);box.appendChild(d)});
   }catch(e){box.textContent='Totals unavailable right now.'}
 }
+function startEdit(p){editingId=p.rawId;el('formTitle').textContent='Edit product';el('saveBtn').textContent='Save changes — live now';el('cancelEdit').hidden=false;
+  photos=((p.images&&p.images.length)?p.images:(p.image?[p.image]:[])).slice(0,6).map(function(u){return{url:u}});el('pFile').value='';el('pImage').value='';renderThumbs();el('pName').value=p.name;el('pBrand').value=p.brand||'';el('pCategory').value=p.category||'';el('pPrice').value=p.price;updateCommission();el('pStock').value=p.stock;el('pDesc').value=p.description||'';
+  var t=el('products');if(t)t.scrollIntoView({block:'start'});else scrollTo(0,0)}
+var pendingEditId=new URLSearchParams(location.search).get('edit')||'';
 async function load(){
   startOrdersPolling();
   loadTotals();loadWallet();
   var j=await api('/api/supplier/products');var list=el('list');list.textContent='';
   if(!j.products.length){list.textContent='No products yet.';return}
+  if(pendingEditId){var ep=j.products.filter(function(x){return String(x.rawId)===String(pendingEditId)})[0];pendingEditId='';history.replaceState(null,'',location.pathname+'#products');if(ep){startEdit(ep);show('Editing '+ep.name+' — change and tap Save changes',1)}else show('That product was not found in your list.')}
   j.products.forEach(function(p){
     var d=document.createElement('div');d.className='prod';
     var imgs=(p.images&&p.images.length)?p.images:(p.image?[p.image]:[]);
@@ -732,8 +738,7 @@ async function load(){
     if(p.description){t.appendChild(document.createElement('br'));var sm=document.createElement('small');sm.textContent=p.description;t.appendChild(sm)}
     d.appendChild(t);
     var eb=document.createElement('button');eb.className='ghost';eb.textContent='Edit';
-    eb.onclick=function(){editingId=p.rawId;el('formTitle').textContent='Edit product';el('saveBtn').textContent='Save changes — live now';el('cancelEdit').hidden=false;
-      photos=((p.images&&p.images.length)?p.images:(p.image?[p.image]:[])).slice(0,6).map(function(u){return{url:u}});el('pFile').value='';el('pImage').value='';renderThumbs();el('pName').value=p.name;el('pBrand').value=p.brand||'';el('pCategory').value=p.category||'';el('pPrice').value=p.price;updateCommission();el('pStock').value=p.stock;el('pDesc').value=p.description||'';scrollTo(0,0)};
+    eb.onclick=function(){startEdit(p)};
     var db=document.createElement('button');db.className='danger';db.textContent='Delete';
     db.onclick=async function(){if(!confirm('Delete '+p.name+'?'))return;try{await api('/api/supplier/products/'+p.rawId,'DELETE');show('Deleted',1);load()}catch(e){show(e.message)}};
     d.appendChild(eb);d.appendChild(db);list.appendChild(d);
@@ -814,7 +819,7 @@ el('csvImportBtn').onclick=async function(){
   if(token){try{var me=await api('/api/supplier/me');enter(me.supplier)}catch(e){token='';localStorage.removeItem('paylater_supplier_token')}}
 })();
 </script>
-<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="#products" data-supplier-nav="products" class="active" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="#profile" data-supplier-nav="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
+<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="/products.html" data-supplier-nav="products"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="#profile" data-supplier-nav="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
 
 <script>
 (function(){

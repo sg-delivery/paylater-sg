@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PayLater SG — My Products</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;background:#f3f7f4;margin:0;padding:16px;color:#122}
+main{max-width:980px;margin:auto}h1{font-size:26px;margin:8px 0 4px}
+.msg{padding:12px;border-radius:12px;margin:12px 0;display:none}.err{background:#fdecea;color:#900}.ok{background:#e6f6ec;color:#064}
+small{color:#567}a{color:#075}
+.addbtn{display:block;text-align:center;background:#0a7a42;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:12px 0;font-size:17px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.bar input{flex:1;min-width:180px;padding:12px;border:1px solid #cfd8cf;border-radius:12px;font-size:16px;background:#fff}
+.chip{border:1px solid #b9c9ba;background:#fff;border-radius:999px;padding:9px 13px;font-weight:700;cursor:pointer;margin:0}
+.chip.on{background:#0a7a3d;color:#fff;border-color:#0a7a3d}
+.count{text-align:center;color:#567;margin:6px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;padding:6px 0 14px}
+.pcard{background:#fff;border:1px solid #e0e7df;border-radius:16px;padding:14px;display:flex;flex-direction:column}
+.thumb{height:110px;border-radius:12px;background:linear-gradient(135deg,#071426,#14532d);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:20px;text-align:center;padding:8px;overflow:hidden;position:relative}
+.thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.thumb .ph{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.65);color:#fff;font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px}
+.cat{color:#0a7a3d;font-weight:800;font-size:12px;text-transform:uppercase;margin-top:10px}
+.name{font-weight:800;margin:4px 0;overflow-wrap:anywhere}
+.desc{color:#5b6b5e;font-size:13px;overflow-wrap:anywhere}
+.price{font-size:20px;font-weight:900;margin-top:8px}
+.split{font-size:13px;margin-top:4px}.split .you{color:#0a7a3d;font-weight:800}
+.stock{font-size:12px;color:#8a5a00;font-weight:700;margin-top:4px}
+.actions{display:grid;gap:8px;margin-top:auto;padding-top:12px}
+.actions button,.actions a{width:100%;border-radius:12px;padding:12px;font-size:15px;font-weight:900;cursor:pointer;border:0;text-align:center;text-decoration:none;margin:0}
+.editbtn{background:#fff;color:#0a7a3d;border:2px solid #0a7a3d!important}
+.delbtn{background:#c0392b;color:#fff}
+.empty{padding:28px;text-align:center;color:#5b6b5e;background:#fff;border-radius:16px}
+
+/* Supplier bottom navigation (matches PayLater home app bar) */
+body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
+.supplier-bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:1000;background:rgba(255,255,255,.98);border-top:1px solid #dfe8e1;box-shadow:0 -4px 18px rgba(0,0,0,.08);padding-bottom:env(safe-area-inset-bottom)}
+.supplier-bottom-nav-inner{display:grid;grid-template-columns:repeat(4,1fr);max-width:640px;margin:0 auto}
+.supplier-bottom-nav a{min-height:64px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#68756d;font-size:12px;font-weight:700;line-height:1;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.supplier-bottom-nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.supplier-bottom-nav a.active{color:#0a7a42}
+.supplier-bottom-nav a.active svg{background:#e6f6ec;border-radius:999px;padding:3px 12px;width:28px;height:22px}
+.supplier-bottom-nav a:focus-visible{outline:3px solid #0a7a42;outline-offset:-3px}
+@media print{.supplier-bottom-nav{display:none}body{padding-bottom:16px!important}}
+</style></head><body><main>
+<h1>🛍️ My Products</h1>
+<p id="shopLine"><small>Loading…</small></p>
+<p><a href="/supplier.html">← Back to Supplier Portal</a> · <a href="/orders.html" style="font-weight:900">📦 My Orders</a> · <a href="/wallet.html" style="font-weight:900">👛 My Wallet</a> · <a href="/">Shop</a></p>
+<div id="msg" class="msg"></div>
+<a class="addbtn" href="/supplier.html#products">➕ Add product</a>
+<div class="bar"><input id="q" type="search" placeholder="Search your products…" aria-label="Search your products"><span id="chips"></span></div>
+<div class="count" id="count"></div>
+<div id="grid" class="grid"></div>
+<div id="empty" class="empty" hidden></div>
+<a class="addbtn" href="/supplier.html#products">➕ Add product</a>
+</main>
+<script>
+var token=localStorage.getItem('paylater_supplier_token')||'';
+if(!token)location.replace('/supplier.html');
+var products=[],cat='All';
+function el(id){return document.getElementById(id)}
+function money(n){return 'S$'+Number(n||0).toFixed(2)}
+function splitPrice(price){var cents=Math.round(Number(price)*100);if(!isFinite(cents)||cents<0)cents=0;var comm=Math.round(cents*0.10);return{price:cents/100,commission:comm/100,payout:(cents-comm)/100}}
+function show(text,ok){var m=el('msg');m.textContent=text;m.className='msg '+(ok?'ok':'err');m.style.display='block'}
+async function api(path,method,body){
+  var r=await fetch(path,{method:method||'GET',headers:Object.assign({'Content-Type':'application/json'},token?{Authorization:'Bearer '+token}:{}),body:body?JSON.stringify(body):undefined});
+  var j=await r.json().catch(function(){return{}});
+  if(r.status===401){localStorage.removeItem('paylater_supplier_token');location.replace('/supplier.html');throw new Error('Please log in again.')}
+  if(!r.ok)throw new Error(j.setupPending?'Supplier portal setup pending. Please try again later.':(j.error||'Request failed'));
+  return j;
+}
+function productImgs(p){return (p.images&&p.images.length)?p.images:(p.image?[p.image]:[])}
+function renderChips(){
+  var cats=['All'];
+  products.forEach(function(p){var c=(p.category||'Other').trim()||'Other';if(cats.indexOf(c)<0)cats.push(c)});
+  if(cats.indexOf(cat)<0)cat='All';
+  var box=el('chips');box.textContent='';
+  cats.forEach(function(c){
+    var b=document.createElement('button');b.type='button';b.className='chip'+(c===cat?' on':'');b.textContent=c;
+    b.onclick=function(){cat=c;renderChips();render()};
+    box.appendChild(b);box.appendChild(document.createTextNode(' '));
+  });
+}
+function render(){
+  var q=el('q').value.trim().toLowerCase();
+  var list=products.filter(function(p){
+    var c=(p.category||'Other').trim()||'Other';
+    if(cat!=='All'&&c!==cat)return false;
+    if(!q)return true;
+    return ((p.name||'')+' '+(p.brand||'')+' '+c+' '+(p.description||'')).toLowerCase().indexOf(q)>-1;
+  });
+  el('count').textContent=list.length+' of '+products.length+' product'+(products.length===1?'':'s');
+  var grid=el('grid');grid.textContent='';
+  var empty=el('empty');
+  if(!list.length){
+    empty.hidden=false;
+    empty.textContent=products.length?'No products match — try another search or category.':'No products yet. Tap Add product to put your first product live in the shop.';
+  }else empty.hidden=true;
+  list.forEach(function(p){
+    var card=document.createElement('article');card.className='pcard';
+    var imgs=productImgs(p);
+    var thumb=document.createElement('div');thumb.className='thumb';
+    thumb.appendChild(document.createTextNode(p.category||'Product'));
+    if(imgs.length){
+      var img=document.createElement('img');img.src=imgs[0];img.alt=p.name;img.loading='lazy';
+      img.onerror=function(){img.remove()};
+      thumb.appendChild(img);
+      if(imgs.length>1){var ph=document.createElement('span');ph.className='ph';ph.textContent='📷 '+imgs.length;thumb.appendChild(ph)}
+    }
+    card.appendChild(thumb);
+    var catEl=document.createElement('div');catEl.className='cat';catEl.textContent=p.category||'Other';card.appendChild(catEl);
+    var name=document.createElement('div');name.className='name';name.textContent=p.name;card.appendChild(name);
+    if(p.brand){var br=document.createElement('div');br.className='desc';br.textContent=p.brand;card.appendChild(br)}
+    if(p.description){var de=document.createElement('div');de.className='desc';de.textContent=p.description;card.appendChild(de)}
+    var sp=splitPrice(p.price);
+    var price=document.createElement('div');price.className='price';price.textContent=money(sp.price);card.appendChild(price);
+    var split=document.createElement('div');split.className='split';
+    split.appendChild(document.createTextNode('Commission (10%) '+money(p.commissionAmount!=null?p.commissionAmount:sp.commission)));
+    split.appendChild(document.createElement('br'));
+    var you=document.createElement('span');you.className='you';
+    you.textContent='You receive (90%) '+money(p.supplierPayout!=null?p.supplierPayout:sp.payout);
+    split.appendChild(you);card.appendChild(split);
+    var stock=document.createElement('div');stock.className='stock';
+    stock.textContent=Number(p.stock)>0?('Stock: '+p.stock):'Stock to confirm';
+    card.appendChild(stock);
+    var actions=document.createElement('div');actions.className='actions';
+    var eb=document.createElement('a');eb.className='editbtn';eb.textContent='✏️ Edit';
+    eb.href='/supplier.html?edit='+encodeURIComponent(p.rawId)+'#products';
+    actions.appendChild(eb);
+    var db=document.createElement('button');db.type='button';db.className='delbtn';db.textContent='Delete';
+    db.onclick=async function(){
+      if(!confirm('Delete '+p.name+'?'))return;
+      db.disabled=true;
+      try{await api('/api/supplier/products/'+p.rawId,'DELETE');show('Deleted '+p.name,1);load()}
+      catch(e){show(e.message);db.disabled=false}
+    };
+    actions.appendChild(db);card.appendChild(actions);
+    grid.appendChild(card);
+  });
+}
+el('q').addEventListener('input',render);
+async function load(){
+  try{
+    var me=await api('/api/supplier/me');
+    el('shopLine').textContent=me.supplier.shopName+' · products for your shop only';
+  }catch(e){/* api() redirects on 401 */}
+  try{
+    var j=await api('/api/supplier/products');
+    products=j.products||[];
+    renderChips();render();
+  }catch(e){show(e.message)}
+}
+load();
+</script>
+<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="/products.html" data-supplier-nav="products" class="active" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="/supplier.html#profile" data-supplier-nav="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
+</body></html>
