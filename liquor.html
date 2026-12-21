@@ -126,7 +126,7 @@ function render(){
   const src=productImage(p);
   const img=src?'<img src="'+esc(src)+'" alt="'+esc(p.name)+'" loading="lazy" onerror="this.parentNode.textContent=\''+esc(p.category||'Liquor')+'\'">':esc(p.category||'Liquor');
   const weekly=(Number(p.price)/12).toFixed(2);
-  return '<article class="card"><div class="thumb">'+img+'</div><div class="cat">'+esc(p.category)+'</div><div class="name">'+esc(p.name)+'</div><div class="desc">'+esc(p.description)+'</div><div class="price">S$'+Number(p.price).toFixed(2)+'</div><div class="weekly">S$'+weekly+' / week × 12</div><div class="stock">'+(Number(p.stock)>0?'Stock: '+esc(p.stock):'Stock to confirm')+' · '+esc(p.supplierName)+'</div><div class="actions"><button class="addbtn" data-add="'+i+'">➕ Add</button><button class="buynow" data-buynow="'+i+'">Buy now</button><button class="bnpl" data-bnpl="'+i+'">Buy now pay later</button></div></article>';
+  return '<article class="card"><div class="thumb">'+img+'</div><div class="cat">'+esc(p.category)+'</div><div class="name">'+esc(p.name)+'</div><div class="desc">'+esc(p.description)+'</div><div class="price">S$'+Number(p.price).toFixed(2)+'</div><div class="weekly">S$'+weekly+' / week × 12</div><div class="stock">'+(Number(p.stock)>0?'Stock: '+esc(p.stock):'Stock to confirm')+' · '+esc(p.supplierName)+'</div><div class="actions"><button class="addbtn" data-add="'+i+'">➕ Add</button><button class="buynow" data-buynow="'+i+'">Pay now<br><small>no instalment</small></button><button class="bnpl" data-bnpl="'+i+'">Buy now pay later</button></div></article>';
  }).join('')||'<div class="msg">No liquor found.</div>';
  document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addToCart(currentList[Number(b.dataset.add)],b));
  document.querySelectorAll('[data-buynow]').forEach(b=>b.onclick=()=>openBuy(currentList[Number(b.dataset.buynow)],'full'));
@@ -171,8 +171,8 @@ function openBuy(p,mode){
    document.getElementById('buyTitle').textContent='Buy now pay later';
    document.getElementById('buyPrice').textContent='S$'+(Number(p.price)/12).toFixed(2)+' / week × 12 weeks · Total S$'+Number(p.price).toFixed(2)+' · 0% interest · Stock & final price to confirm';
   }else{
-   document.getElementById('buyTitle').textContent='Buy now';
-   document.getElementById('buyPrice').textContent='Full price S$'+Number(p.price).toFixed(2)+' · Stock & final price to confirm';
+   document.getElementById('buyTitle').textContent='Pay now — no instalment';
+   document.getElementById('buyPrice').textContent='Pay now, no instalment: S$'+Number(p.price).toFixed(2)+' · Stock & final price to confirm';
   }
   document.getElementById('buyProduct').textContent=p.name;
  }
@@ -204,8 +204,8 @@ document.getElementById('buySend').onclick=()=>{
    subject='Liquor buy now pay later enquiry: '+buyItem.name;
    lines=['I want to buy now pay later:',buyItem.name,'Quantity: '+qty,'Pay by: '+buyWeeks+' weeks','Weekly: S$'+(total/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks','Total listed price: S$'+total.toFixed(2)+' (0% interest)'];
   }else{
-   subject='Liquor buy now enquiry: '+buyItem.name;
-   lines=['I want to buy now (full price):',buyItem.name,'Quantity: '+qty,'Full listed price: S$'+total.toFixed(2)];
+   subject='Liquor pay now (no instalment) enquiry: '+buyItem.name;
+   lines=['I want to pay now (no instalment, full price):',buyItem.name,'Quantity: '+qty,'Full listed price: S$'+total.toFixed(2)];
   }
  }
  const body=['Hi SG ROCK MART / PayLater SG,','',...lines,'','This is an order enquiry only, no payment taken. Please confirm stock and final price before order/payment.','I confirm I am 18 years old or above. Age check on delivery.','','Name: '+document.getElementById('buyName').value.trim(),'Mobile: '+document.getElementById('buyPhone').value.trim(),'Delivery address: '+document.getElementById('buyAddress').value.trim(),'Postal code: '+document.getElementById('buyPostal').value.trim(),'Unit / Level: '+(document.getElementById('buyUnit').value.trim()||'-')].join('\n');
