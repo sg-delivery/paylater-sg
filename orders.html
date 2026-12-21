@@ -65,6 +65,48 @@ function payInstruction(o){
   if(o.paymentMethod==='card'||o.paymentMethod==='paynow')return (o.paymentMethod==='card'?'💳 CARD':'📱 PAYNOW')+' — customer pays on PayLater system. Driver DO NOT collect cash. Check payment confirmed in system before handing over.';
   return 'Payment method not stated (old order) — confirm with customer before delivery.';
 }
+// Delivery fare deducted from supplier payout (2026-12-21, Jayson):
+// payout = 90% - SG Delivery fare. Commission 10% unchanged. Fare is
+// supplier/company money only — never printed on the customer note.
+function payoutGross(o){return o.supplierPayoutGross!=null?Number(o.supplierPayoutGross):Number(o.supplierPayout||0)+Number(o.deliveryFare||0)}
+function payoutLines(o){
+  var fare=Number(o.deliveryFare||0),gross=payoutGross(o);
+  var out=['Company commission (10%): '+money(o.commissionAmount)];
+  if(fare>0)out.push('You receive (90%): '+money(gross)+' \u2212 SG Delivery fare '+money(fare)+' = payout '+money(o.supplierPayout));
+  else out.push('You receive (90%): '+money(gross)+' \u00b7 SG Delivery fare not recorded yet (deducted from payout after booking)');
+  return out;
+}
+function deliveryFareBox(o,d,afterSave){
+  if(o.status!=='confirmed')return;
+  var wrap=document.createElement('div');
+  wrap.style.cssText='background:#fff7ed;border:1px solid #f0c48a;border-radius:12px;padding:10px;margin-top:10px';
+  var lab=document.createElement('div');
+  lab.textContent='\ud83d\ude9a SG Delivery fare (S$) \u2014 deducted from your payout';
+  lab.style.fontWeight='800';wrap.appendChild(lab);
+  var row=document.createElement('div');row.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
+  var inp=document.createElement('input');
+  inp.type='number';inp.min='0';inp.step='0.01';inp.inputMode='decimal';
+  inp.placeholder='e.g. 18.53';
+  if(Number(o.deliveryFare||0)>0)inp.value=Number(o.deliveryFare).toFixed(2);
+  inp.style.cssText='flex:1;min-width:120px;padding:11px;border:1px solid #bbb;border-radius:10px;font-size:16px';
+  var b=document.createElement('button');b.type='button';b.textContent='Save delivery fare';
+  b.style.marginTop='0';
+  b.onclick=async function(){
+    var v=inp.value.trim();
+    if(v===''||!isFinite(Number(v))||Number(v)<0||Number(v)>10000){show('Enter delivery fare like 18.53');return}
+    b.disabled=true;
+    try{
+      var r=await api('/api/supplier/orders/'+o.id,'PATCH',{deliveryFare:Number(v)});
+      show('Delivery fare saved. Payout now '+money(r.order.supplierPayout)+' (90% '+money(r.order.supplierPayoutGross)+' \u2212 fare '+money(r.order.deliveryFare)+')',1);
+      loadOrders();if(afterSave)afterSave();
+    }catch(e){show(e.message);b.disabled=false}
+  };
+  row.appendChild(inp);row.appendChild(b);wrap.appendChild(row);
+  var hint=document.createElement('small');
+  hint.textContent='After booking SG Delivery, type the fare here. Example: payout 90% '+money(payoutGross(o))+' \u2212 fare = you receive.';
+  wrap.appendChild(hint);
+  d.appendChild(wrap);
+}
 function printOrder(o){
   var c=o.customer||{};
   var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'');
@@ -194,7 +236,7 @@ async function loadOrders(){
         if(o.weeks)lines.push('Buy now pay later: '+money(o.weeklyAmount)+' / week × '+o.weeks+' weeks');
       }else if(o.mode==='full'){lines.push('Pay now, no instalment')}
       lines.push('Payment: '+payLabel(o)+' — '+payInstruction(o));
-      lines.push('Company commission (10%): '+money(o.commissionAmount)+' · You receive (90%): '+money(o.supplierPayout));
+      payoutLines(o).forEach(function(t){lines.push(t)});
       var c=o.customer||{};
       if(c.name)lines.push('Customer: '+c.name);
       if(c.address)lines.push('Deliver to: '+c.address+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':''));
@@ -217,6 +259,7 @@ async function loadOrders(){
       if(o.status==='new'||o.status==='seen'){statusBtn('Confirm order','confirmed',false);statusBtn('Cancel','cancelled',true)}
       printBtn(o,d);
       bookDeliveryBtn(o,d);
+      deliveryFareBox(o,d,null);
       box.appendChild(d);
     });
   }catch(e){if(token)box.textContent='Orders unavailable right now. Tap Refresh orders.'}

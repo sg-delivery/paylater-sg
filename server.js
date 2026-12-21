@@ -46,6 +46,33 @@ function commissionSplit(price) {
   };
 }
 
+// Delivery fare (Jayson chose 2026-12-21): supplier books SG Delivery
+// himself, then records the fare on the order. Fare is deducted from the
+// supplier payout only: payout = 90% - delivery fare. Company commission
+// (10%) is unchanged. supplierPayoutGross keeps the original 90% so
+// editing the fare again never deducts twice; supplierPayout is the net.
+function payoutBreakdown(d) {
+  const fareCents = Math.round(Number((d && d.deliveryFare) || 0) * 100);
+  const grossCents = d && d.supplierPayoutGross != null
+    ? Math.round(Number(d.supplierPayoutGross || 0) * 100)
+    : Math.round(Number((d && d.supplierPayout) || 0) * 100) + fareCents;
+  return {
+    deliveryFare: fareCents / 100,
+    supplierPayoutGross: grossCents / 100,
+    supplierPayout: (grossCents - fareCents) / 100,
+  };
+}
+function parseDeliveryFare(v) {
+  if (typeof v === 'boolean' || v === null || v === '' || Array.isArray(v)) {
+    throw new Error('Delivery fare must be an amount like 18.53.');
+  }
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 10000) {
+    throw new Error('Delivery fare must be between S$0 and S$10,000.');
+  }
+  return Math.round(n * 100) / 100;
+}
+
 function serverKey() {
   const secret = (process.env.SUPABASE_SECRET_KEY || '').trim();
   if (secret) return { key: secret, mode: 'secret' };
@@ -92,6 +119,7 @@ async function stampSupplierOrder(value) {
   const v = Object.assign({}, value);
   delete v.commissionRate; delete v.commissionAmount; delete v.supplierPayout;
   delete v.commissionVerified; delete v.isSupplierProduct;
+  delete v.deliveryFare; delete v.supplierPayoutGross;
   const pid = String(v.productId || '');
   const m = pid.match(/^supplier-([0-9a-fA-F-]{36})$/);
   if (m) {
@@ -111,6 +139,8 @@ async function stampSupplierOrder(value) {
       v.commissionRate = split.commissionRate;
       v.commissionAmount = split.commissionAmount;
       v.supplierPayout = split.supplierPayout;
+      v.supplierPayoutGross = split.supplierPayout;
+      v.deliveryFare = 0;
       v.payoutStatus = 'Pending manual payout';
       return v;
     }
@@ -123,6 +153,8 @@ async function stampSupplierOrder(value) {
     v.commissionRate = split.commissionRate;
     v.commissionAmount = split.commissionAmount;
     v.supplierPayout = split.supplierPayout;
+      v.supplierPayoutGross = split.supplierPayout;
+      v.deliveryFare = 0;
     v.payoutStatus = 'Pending manual payout';
     return v;
   }
@@ -134,6 +166,8 @@ async function stampSupplierOrder(value) {
     v.commissionRate = 0;
     v.commissionAmount = 0;
     v.supplierPayout = 0;
+    v.supplierPayoutGross = 0;
+    v.deliveryFare = 0;
     return v;
   }
   const split = commissionSplit(v.price);
@@ -144,6 +178,8 @@ async function stampSupplierOrder(value) {
   v.commissionRate = split.commissionRate;
   v.commissionAmount = split.commissionAmount;
   v.supplierPayout = split.supplierPayout;
+      v.supplierPayoutGross = split.supplierPayout;
+      v.deliveryFare = 0;
   v.payoutStatus = 'Pending manual payout';
   return v;
 }
@@ -183,7 +219,7 @@ async function handleRecords(payload) {
       if (old) {
         data = Object.assign({}, value);
         ['isSupplierProduct', 'commissionVerified', 'commissionRate', 'commissionAmount',
-         'supplierPayout', 'supplierId', 'supplierName', 'productId', 'product', 'price',
+         'supplierPayout', 'supplierPayoutGross', 'deliveryFare', 'supplierId', 'supplierName', 'productId', 'product', 'price',
          'payoutStatus'].forEach((k) => {
           if (k in old) data[k] = old[k]; else delete data[k];
         });
@@ -549,6 +585,8 @@ async function handleLiquorOrder(req, res, body) {
           commissionRate: split.commissionRate,
           commissionAmount: split.commissionAmount,
           supplierPayout: split.supplierPayout,
+          supplierPayoutGross: split.supplierPayout,
+          deliveryFare: 0,
           payoutStatus: 'Pending - enquiry, confirm stock and price first',
           customer,
           name: customer.name, mobile: customer.mobile,
@@ -585,6 +623,7 @@ async function handleLiquorOrder(req, res, body) {
 function publicSupplierOrder(r) {
   const d = (r && r.data) || {};
   const c = d.customer || {};
+  const pay = payoutBreakdown(d);
   return {
     id: r.id, orderId: d.orderId || '', type: d.type || 'checkout',
     status: d.status || 'new', created_at: r.created_at,
@@ -597,7 +636,9 @@ function publicSupplierOrder(r) {
     paymentMethod: d.paymentMethod || '', paymentNote: d.paymentNote || '',
     weeklyAmount: d.weeklyAmount == null ? null : Number(d.weeklyAmount),
     commissionAmount: Number(d.commissionAmount || 0),
-    supplierPayout: Number(d.supplierPayout || 0),
+    deliveryFare: pay.deliveryFare,
+    supplierPayoutGross: pay.supplierPayoutGross,
+    supplierPayout: pay.supplierPayout,
     payoutStatus: d.payoutStatus || '',
     customer: {
       name: c.name || d.name || '', mobile: c.mobile || d.mobile || '',
@@ -626,7 +667,7 @@ async function handleSupplier(req, res, pathname, body) {
         let ordersReady = false;
         try { await sb(SUPPLIER_ORDERS + '?select=id&limit=1', 'GET'); ordersReady = true; }
         catch (e) { ordersReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -671,22 +712,27 @@ async function handleSupplier(req, res, pathname, body) {
       } catch (e) {
         if (isMissingTable(e)) { ordersAvailable = false; orows = []; } else throw e;
       }
-      let salesCents = 0, commissionCents = 0, payoutCents = 0, countedOrders = 0, newOrderCount = 0;
+      let salesCents = 0, commissionCents = 0, payoutCents = 0, payoutGrossCents = 0, deliveryFareCents = 0, countedOrders = 0, newOrderCount = 0;
       const orders = (orows || []).map((r) => {
         const d = r.data || {};
         if ((d.status || 'new') === 'new') newOrderCount += 1;
         // Liquor enquiry is not a sale yet: only count money totals
         // once the supplier confirms it. Checkout orders count as before.
         const countsAsSale = d.type !== 'liquor_enquiry' || d.status === 'confirmed';
+        const pay = payoutBreakdown(d);
         if (countsAsSale) {
           countedOrders += 1;
           salesCents += Math.round(Number(d.price || 0) * 100);
           commissionCents += Math.round(Number(d.commissionAmount || 0) * 100);
-          payoutCents += Math.round(Number(d.supplierPayout || 0) * 100);
+          payoutGrossCents += Math.round(pay.supplierPayoutGross * 100);
+          deliveryFareCents += Math.round(pay.deliveryFare * 100);
+          payoutCents += Math.round(pay.supplierPayout * 100);
         }
         return {
           orderId: d.orderId || '', product: d.product || '', price: Number(d.price || 0),
-          commissionAmount: Number(d.commissionAmount || 0), supplierPayout: Number(d.supplierPayout || 0),
+          commissionAmount: Number(d.commissionAmount || 0),
+          deliveryFare: pay.deliveryFare, supplierPayoutGross: pay.supplierPayoutGross,
+          supplierPayout: pay.supplierPayout,
           status: d.status || '', payoutStatus: d.payoutStatus || 'Pending manual payout',
           created_at: r.created_at,
         };
@@ -700,6 +746,8 @@ async function handleSupplier(req, res, pathname, body) {
         newOrderCount,
         totalSales: salesCents / 100,
         totalCommission: commissionCents / 100,
+        totalPayoutGross: payoutGrossCents / 100,
+        totalDeliveryFare: deliveryFareCents / 100,
         totalPayoutOwed: payoutCents / 100,
         orders: orders.slice(0, 20),
       });
@@ -727,17 +775,36 @@ async function handleSupplier(req, res, pathname, body) {
     }
     const orderMatch = pathname.match(/^\/api\/supplier\/orders\/([0-9a-fA-F-]{36})$/);
     if (orderMatch && req.method === 'PATCH') {
-      // Supplier marks own order seen / confirmed / cancelled. Ownership
-      // checked against the saved supplierId; money/customer fields are
-      // preserved from the saved record, only status changes.
-      const status = cleanText(body && body.status, 20);
-      if (!['seen', 'confirmed', 'cancelled'].includes(status)) throw new Error('Status must be seen, confirmed or cancelled.');
+      // Supplier marks own order seen / confirmed / cancelled and/or
+      // records the SG Delivery fare he paid (deducted from his payout:
+      // 90% - fare, commission unchanged). Ownership checked against the
+      // saved supplierId; all other money/customer fields are preserved
+      // from the saved record, client-sent payout/commission ignored.
+      const hasStatus = !!(body && body.status != null && body.status !== '');
+      const hasFare = !!(body && Object.prototype.hasOwnProperty.call(body, 'deliveryFare'));
+      if (!hasStatus && !hasFare) throw new Error('Nothing to update.');
+      const status = hasStatus ? cleanText(body.status, 20) : '';
+      if (hasStatus && !['seen', 'confirmed', 'cancelled'].includes(status)) {
+        throw new Error('Status must be seen, confirmed or cancelled.');
+      }
+      const deliveryFare = hasFare ? parseDeliveryFare(body.deliveryFare) : null;
       const rows = await sb(SUPPLIER_ORDERS + '?select=id,data&id=eq.' + encodeURIComponent(orderMatch[1]), 'GET');
       const row = rows && rows[0];
       if (!row || !row.data || row.data.supplierId !== auth.sub) {
         sendJson(res, 404, { error: 'Order not found.' }); return;
       }
-      const data = Object.assign({}, row.data, { status, statusUpdatedAt: new Date().toISOString() });
+      const finalStatus = hasStatus ? status : (row.data.status || 'new');
+      if (hasFare && finalStatus === 'cancelled') {
+        throw new Error('Cancelled order cannot have a delivery fare.');
+      }
+      const data = Object.assign({}, row.data, { status: finalStatus, statusUpdatedAt: new Date().toISOString() });
+      if (hasFare) {
+        const gross = payoutBreakdown(row.data).supplierPayoutGross;
+        data.supplierPayoutGross = gross;
+        data.deliveryFare = deliveryFare;
+        data.supplierPayout = Math.round((gross - deliveryFare) * 100) / 100;
+        data.deliveryFareUpdatedAt = new Date().toISOString();
+      }
       const upd = await sb(SUPPLIER_ORDERS + '?id=eq.' + encodeURIComponent(orderMatch[1]), 'PATCH', { data });
       if (!upd || !upd[0]) { sendJson(res, 404, { error: 'Order not found.' }); return; }
       sendJson(res, 200, { order: publicSupplierOrder(upd[0]) });
