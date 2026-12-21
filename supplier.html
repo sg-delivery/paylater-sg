@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PayLater SG — Supplier Portal</title>
 <style>
 body{font-family:system-ui,sans-serif;background:#f3f7f4;margin:0;padding:16px;color:#122}
@@ -22,6 +22,18 @@ small{color:#567}a{color:#075}
 .order.new{border-color:#c0392b;background:#fff8f6}
 .order .status{font-weight:900}.order.new .status{color:#c0392b}
 .order button{margin:8px 8px 0 0;padding:10px 14px}
+
+/* Supplier bottom navigation (matches PayLater home app bar) */
+body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
+.supplier-anchor{display:block;scroll-margin-top:16px}
+.supplier-bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:1000;background:rgba(255,255,255,.98);border-top:1px solid #dfe8e1;box-shadow:0 -4px 18px rgba(0,0,0,.08);padding-bottom:env(safe-area-inset-bottom)}
+.supplier-bottom-nav-inner{display:grid;grid-template-columns:repeat(4,1fr);max-width:640px;margin:0 auto}
+.supplier-bottom-nav a{min-height:64px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#68756d;font-size:12px;font-weight:700;line-height:1;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.supplier-bottom-nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.supplier-bottom-nav a.active{color:#0a7a42}
+.supplier-bottom-nav a.active svg{background:#e6f6ec;border-radius:999px;padding:3px 12px;width:28px;height:22px}
+.supplier-bottom-nav a:focus-visible{outline:3px solid #0a7a42;outline-offset:-3px}
+@media print{.supplier-bottom-nav{display:none}body{padding-bottom:16px!important}}
 </style></head><body><main>
 <h1>PayLater SG Supplier</h1>
 <p>Add your product — it shows in the PayLater shop <b>directly, no approval wait</b>.</p>
@@ -45,6 +57,7 @@ small{color:#567}a{color:#075}
 
 <section class="card" id="portal" hidden>
 <h2 id="welcome"></h2>
+<span id="profile" class="supplier-anchor"></span>
 <div id="profileBox" style="background:#e6f6ec;border-radius:12px;padding:12px;margin:10px 0"></div>
 <div id="addressPrompt" hidden style="background:#fff3cd;border:2px solid #e0a800;border-radius:12px;padding:14px;margin:10px 0">
 <h3 style="margin-top:0">⚠️ Complete your supplier address</h3>
@@ -57,6 +70,7 @@ small{color:#567}a{color:#075}
 <a href="/orders.html" style="display:block;text-align:center;background:#c0392b;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">📦 My Orders <span class="badge" id="orderBadgeTop" hidden style="background:#fff;color:#c0392b"></span></a>
 <a href="/wallet.html" style="display:block;text-align:center;background:#0a7a42;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">👛 My Wallet · History · Bank · Cash Out</a>
 <button class="ghost" id="logout">Log out</button>
+<span id="products" class="supplier-anchor"></span>
 <h3 id="formTitle">Add product</h3>
 <label>Product name *<input id="pName" maxlength="120"></label>
 <label>Brand<input id="pBrand" maxlength="60"></label>
@@ -612,4 +626,36 @@ el('csvImportBtn').onclick=async function(){
   try{var st=await api('/api/supplier/status');if(!st.ready)show('Supplier portal setup pending. Please try again later.')}catch(e){}
   if(token){try{var me=await api('/api/supplier/me');enter(me.supplier)}catch(e){token='';localStorage.removeItem('paylater_supplier_token')}}
 })();
-</script></body></html>
+</script>
+<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="#products" data-supplier-nav="products" class="active" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="#profile" data-supplier-nav="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
+
+<script>
+(function(){
+  var nav=document.querySelector('.supplier-bottom-nav');if(!nav)return;
+  function setActive(key){
+    nav.querySelectorAll('a[data-supplier-nav]').forEach(function(a){
+      var on=a.getAttribute('data-supplier-nav')===key;
+      a.classList.toggle('active',on);
+      if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
+    });
+  }
+  function syncFromHash(){
+    if(location.pathname.endsWith('/supplier.html')){
+      setActive(location.hash==='#profile'?'profile':'products');
+      var target=document.querySelector(location.hash==='#profile'?'#profile':(location.hash==='#products'?'#products':null));
+      if(target&&location.hash){
+        [0,250,700,1400].forEach(function(delay){setTimeout(function(){
+          var portal=document.getElementById('portal');
+          if(portal&&!portal.hidden)target.scrollIntoView({block:'start'});
+        },delay)});
+      }
+    }
+  }
+  nav.addEventListener('click',function(e){
+    var a=e.target.closest('a[data-supplier-nav]');if(a)setActive(a.getAttribute('data-supplier-nav'));
+  });
+  window.addEventListener('hashchange',syncFromHash);
+  syncFromHash();
+})();
+</script>
+</body></html>
