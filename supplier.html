@@ -53,13 +53,16 @@ body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
 
 <section class="card" id="authCard">
 <h2 id="authTitle">Supplier sign up</h2>
-<label>Shop name<input id="shopName" autocomplete="organization"></label>
+<label>Supplier name *<input id="shopName" autocomplete="organization"></label>
 <div id="signupAddress">
 <label>Supplier address *<input id="supAddress" autocomplete="street-address" placeholder="Block / street / building"></label>
 <label>Postal code * (6 digits)<input id="supPostal" inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="123456"></label>
 <label>Unit / Level (optional)<input id="supUnit" placeholder="#01-01"></label>
+<label>Office contact number *<input id="supOfficePhone" type="tel" autocomplete="tel" placeholder="Office number"></label>
+<label>Contact person name *<input id="supContactName" autocomplete="name" placeholder="Contact person"></label>
+<label>Contact person HP number *<input id="supContactPhone" type="tel" autocomplete="tel" placeholder="HP number"></label>
 </div>
-<label>Email<input id="email" type="email" autocomplete="email"></label>
+<label>Email address *<input id="email" type="email" autocomplete="email"></label>
 <label>Password (min 8)<input id="password" type="password" autocomplete="current-password"></label>
 <button id="authBtn">Sign up</button>
 <button class="ghost" id="toggleAuth">Already have account? Log in</button>
@@ -70,13 +73,11 @@ body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
 <span id="profile" class="supplier-anchor"></span>
 <div id="profileBox" style="background:#e6f6ec;border-radius:12px;padding:12px;margin:10px 0"></div>
 <div id="addressPrompt" hidden style="background:#fff3cd;border:2px solid #e0a800;border-radius:12px;padding:14px;margin:10px 0">
-<h3 style="margin-top:0">⚠️ Complete your supplier address</h3>
-<p><small>Needed for delivery pickup. Book delivery will auto-fill this as pickup address.</small></p>
-<label>Supplier address *<input id="profAddress" autocomplete="street-address"></label>
-<label>Postal code * (6 digits)<input id="profPostal" inputmode="numeric" maxlength="6" autocomplete="postal-code"></label>
-<label>Unit / Level (optional)<input id="profUnit"></label>
-<button id="saveAddress" type="button">Save address</button>
+<h3 style="margin-top:0">⚠️ Complete your supplier profile</h3>
+<p><small>Supplier name, address, email, office number and contact person HP are needed. Book delivery auto-fills pickup address and sender HP.</small></p>
+<a href="/profile.html" style="display:block;text-align:center;background:#0a7a42;color:#fff;border-radius:12px;padding:14px;font-weight:900;text-decoration:none">👤 Complete Profile</a>
 </div>
+<a href="/profile.html" style="display:block;text-align:center;background:#fff;color:#075;border:2px solid #0a7a42;border-radius:12px;padding:14px;font-weight:900;text-decoration:none;margin:10px 0">👤 My Profile</a>
 <a href="/orders.html" style="display:block;text-align:center;background:#c0392b;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">📦 My Orders <span class="badge" id="orderBadgeTop" hidden style="background:#fff;color:#c0392b"></span></a>
 <a href="/wallet.html" style="display:block;text-align:center;background:#0a7a42;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">👛 My Wallet · History · Bank · Cash Out</a>
 <a href="/products.html" style="display:block;text-align:center;background:#071426;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">🛍️ My Products</a>
@@ -200,22 +201,20 @@ el('toggleAuth').onclick=function(){mode=mode==='signup'?'login':'signup';
   el('authBtn').textContent=mode==='signup'?'Sign up':'Log in';
   el('shopName').parentElement.style.display=mode==='signup'?'block':'none';el('signupAddress').style.display=mode==='signup'?'block':'none';};
 el('authBtn').onclick=async function(){
-  try{var j=await api('/api/supplier/'+mode,'POST',{shopName:el('shopName').value,address:el('supAddress').value,postal:el('supPostal').value,unit:el('supUnit').value,email:el('email').value,password:el('password').value});
+  try{var j=await api('/api/supplier/'+mode,'POST',{shopName:el('shopName').value,address:el('supAddress').value,postal:el('supPostal').value,unit:el('supUnit').value,officePhone:el('supOfficePhone').value,contactPersonName:el('supContactName').value,contactPersonPhone:el('supContactPhone').value,email:el('email').value,password:el('password').value});
   token=j.token;localStorage.setItem('paylater_supplier_token',token);show('Welcome '+j.supplier.shopName,1);enter(j.supplier);}catch(e){show(e.message)}};
 el('logout').onclick=function(){token='';localStorage.removeItem('paylater_supplier_token');location.reload()};
 var currentSupplier=null;
 function supplierAddrText(sup){return sup&&sup.address?sup.address+(sup.unit?', '+sup.unit:'')+(sup.postal?' S('+sup.postal+')':''):''}
 function renderProfile(sup){currentSupplier=sup;el('welcome').textContent=sup.shopName;
-  el('profileBox').textContent=sup.addressComplete?('📍 Supplier address: '+supplierAddrText(sup)):('📍 Supplier address not complete yet — please add below.');
-  el('addressPrompt').hidden=!!sup.addressComplete;
-  el('profAddress').value=sup.address||'';el('profPostal').value=sup.postal||'';el('profUnit').value=sup.unit||'';
+  el('profileBox').textContent=(sup.profileComplete?'👤 Profile complete · ':'⚠️ Profile not complete yet · ')+(sup.address?'📍 '+supplierAddrText(sup):'address missing')+(sup.contactPersonName?' · '+sup.contactPersonName+' '+(sup.contactPersonPhone||''):'');
+  el('addressPrompt').hidden=!!sup.profileComplete;
   renderBank(sup);}
 function renderBank(sup){
   el('bankCurrent').textContent=sup&&sup.bankComplete
     ?('🏦 Saved bank: '+sup.bankName+' · '+sup.bankAccountHolder+' · '+sup.bankAccountMasked)
     :'🏦 No bank account saved yet — save below before cash out.';
   if(sup){el('bankName').value=sup.bankName||'';el('bankHolder').value=sup.bankAccountHolder||'';}}
-el('saveAddress').onclick=async function(){try{var j=await api('/api/supplier/me','PATCH',{address:el('profAddress').value,postal:el('profPostal').value,unit:el('profUnit').value});renderProfile(j.supplier);show('Supplier address saved ✅',1);loadOrders()}catch(e){show(e.message)}};
 function enter(sup){el('authCard').hidden=true;el('portal').hidden=false;renderProfile(sup);load()}
 var lastNewCount=null, ordersTimer=null;
 function orderWhen(iso){try{return new Date(iso).toLocaleString('en-SG',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})}catch(e){return ''}}
@@ -346,6 +345,7 @@ function deliveryText(o){
   var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'');
   return 'SG Delivery booking — PayLater order '+(o.orderId||'')+'\n'
     +'Item: '+items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':'')+'\n'
+    +'Sender: '+(((o.supplierContact&&o.supplierContact.contactPersonName)||o.supplierName||''))+(((o.supplierContact&&o.supplierContact.contactPersonPhone))?' '+(o.supplierContact.contactPersonPhone):'')+'\n'
     +'Pickup (supplier): '+((o.supplierAddress&&o.supplierAddress.address)?o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''):'complete supplier address in Supplier Portal')+'\n'
     +'Recipient: '+(c.name||'')+'\n'
     +'Recipient mobile: '+(c.mobile||'')+'\n'
@@ -361,7 +361,8 @@ function bookingUrl(o,deliveryToken){
     prefill:'1',
     dropoff:addr,
     dropoffUnit:c.unit||'',
-    senderName:o.supplierName||'',
+    senderName:(o.supplierContact&&o.supplierContact.contactPersonName)||o.supplierName||'',
+    senderPhone:(o.supplierContact&&o.supplierContact.contactPersonPhone)||'',
     pickup:(o.supplierAddress&&o.supplierAddress.address?o.supplierAddress.address+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''):''),
     pickupUnit:(o.supplierAddress&&o.supplierAddress.unit)||'',
     recipientName:c.name||'',
@@ -819,7 +820,7 @@ el('csvImportBtn').onclick=async function(){
   if(token){try{var me=await api('/api/supplier/me');enter(me.supplier)}catch(e){token='';localStorage.removeItem('paylater_supplier_token')}}
 })();
 </script>
-<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="/products.html" data-supplier-nav="products"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="#profile" data-supplier-nav="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
+<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="/products.html" data-supplier-nav="products"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="/profile.html" data-supplier-nav="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
 
 <script>
 (function(){

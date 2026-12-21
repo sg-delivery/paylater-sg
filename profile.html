@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PayLater SG — My Profile</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#f3f7f4;margin:0;padding:16px;color:#122}
+main{max-width:560px;margin:auto}h1{font-size:26px}.card{background:#fff;border-radius:18px;padding:16px;margin:14px 0;box-shadow:0 2px 10px rgba(0,0,0,.06)}
+label{display:block;font-weight:700;margin:12px 0 4px}input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #ccd;border-radius:12px;font-size:16px}
+button{background:#0a7a42;color:#fff;border:0;border-radius:12px;padding:13px 18px;font-weight:800;margin-top:14px;cursor:pointer;width:100%}
+.msg{padding:12px;border-radius:12px;margin:12px 0;display:none}.err{background:#fdecea;color:#900}.ok{background:#e6f6ec;color:#064}
+small{color:#567}a{color:#075}.navbtn{display:block;text-align:center;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0}
+body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
+.supplier-bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:1000;background:rgba(255,255,255,.98);border-top:1px solid #dfe8e1;box-shadow:0 -4px 18px rgba(0,0,0,.08);padding-bottom:env(safe-area-inset-bottom)}
+.supplier-bottom-nav-inner{display:grid;grid-template-columns:repeat(4,1fr);max-width:640px;margin:0 auto}
+.supplier-bottom-nav a{min-height:64px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#68756d;font-size:12px;font-weight:700;line-height:1;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.supplier-bottom-nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.supplier-bottom-nav a.active{color:#0a7a42}
+.supplier-bottom-nav a.active svg{background:#e6f6ec;border-radius:999px;padding:3px 12px;width:28px;height:22px}
+@media print{.supplier-bottom-nav{display:none}body{padding-bottom:16px!important}}
+</style></head><body><main>
+<h1>👤 My Profile</h1>
+<p id="shopLine"><small>Loading…</small></p>
+<p><a href="/supplier.html">← Back to Supplier Portal</a> · <a href="/products.html" style="font-weight:900">🛍️ My Products</a> · <a href="/orders.html" style="font-weight:900">📦 My Orders</a></p>
+<div id="msg" class="msg"></div>
+<section class="card">
+<h2 style="margin-top:0">Supplier profile</h2>
+<div id="profileStatus" style="background:#fff3cd;border-radius:12px;padding:12px;margin:10px 0">Loading profile…</div>
+<label>Supplier name *<input id="shopName" autocomplete="organization" placeholder="Supplier / shop name"></label>
+<label>Supplier address *<input id="address" autocomplete="street-address" placeholder="Block / street / building"></label>
+<label>Postal code * (6 digits)<input id="postal" inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="123456"></label>
+<label>Unit / Level (optional)<input id="unit" placeholder="#01-01"></label>
+<label>Email address *<input id="email" type="email" autocomplete="email" placeholder="Email address"></label>
+<label>Office contact number *<input id="officePhone" type="tel" autocomplete="tel" placeholder="Office number"></label>
+<label>Contact person name *<input id="contactPersonName" autocomplete="name" placeholder="Contact person"></label>
+<label>Contact person HP number *<input id="contactPersonPhone" type="tel" autocomplete="tel" placeholder="HP number"></label>
+<p><small>Book delivery with SG Delivery auto-fills pickup address, sender name and contact person HP number.</small></p>
+<button id="saveProfile" type="button">Save profile</button>
+</section>
+<a class="navbtn" href="/orders.html" style="background:#c0392b;color:#fff">📦 My Orders</a>
+<a class="navbtn" href="/wallet.html" style="background:#0a7a42;color:#fff">👛 My Wallet</a>
+</main>
+<script>
+var token=localStorage.getItem('paylater_supplier_token')||'';
+function el(id){return document.getElementById(id)}
+function show(text,ok){var m=el('msg');m.textContent=text;m.className='msg '+(ok?'ok':'err');m.style.display='block';window.scrollTo(0,0)}
+async function api(path,method,body){
+  var r=await fetch(path,{method:method||'GET',headers:Object.assign({'Content-Type':'application/json'},token?{Authorization:'Bearer '+token}:{}),body:body?JSON.stringify(body):undefined});
+  var j=await r.json().catch(function(){return{}});
+  if(r.status===401){token='';localStorage.removeItem('paylater_supplier_token');location.href='/supplier.html';throw new Error('Please log in first.')}
+  if(!r.ok)throw new Error(j.setupPending?'Supplier profile setup pending. Please try again later.':(j.error||'Request failed'));
+  return j;
+}
+function renderProfile(sup){
+  el('shopLine').textContent=(sup.shopName||'Supplier')+' — profile for your shop only.';
+  el('shopName').value=sup.shopName||sup.supplierName||'';
+  el('address').value=sup.address||'';el('postal').value=sup.postal||'';el('unit').value=sup.unit||'';
+  el('email').value=sup.email||'';el('officePhone').value=sup.officePhone||'';
+  el('contactPersonName').value=sup.contactPersonName||'';el('contactPersonPhone').value=sup.contactPersonPhone||'';
+  var st=el('profileStatus');
+  st.textContent=sup.profileComplete?'✅ Profile complete.':'⚠️ Profile not complete yet — fill all * fields and Save profile.';
+  st.style.background=sup.profileComplete?'#e6f6ec':'#fff3cd';
+}
+el('saveProfile').onclick=async function(){
+  var b=el('saveProfile');b.disabled=true;
+  try{
+    var j=await api('/api/supplier/me','PATCH',{
+      shopName:el('shopName').value,address:el('address').value,postal:el('postal').value,unit:el('unit').value,
+      email:el('email').value,officePhone:el('officePhone').value,
+      contactPersonName:el('contactPersonName').value,contactPersonPhone:el('contactPersonPhone').value});
+    renderProfile(j.supplier);show('Profile saved ✅',1);
+  }catch(e){show(e.message)}
+  b.disabled=false;
+};
+(async function(){
+  if(!token){location.href='/supplier.html';return}
+  try{var me=await api('/api/supplier/me');renderProfile(me.supplier)}
+  catch(e){if(token)el('profileStatus').textContent='Profile unavailable right now. Refresh this page.'}
+})();
+</script>
+<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="/products.html" data-supplier-nav="products"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="/profile.html" data-supplier-nav="profile" class="active" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
+</body></html>

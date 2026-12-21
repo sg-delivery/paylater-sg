@@ -31,7 +31,7 @@ body{padding-bottom:calc(92px + env(safe-area-inset-bottom))!important}
 </style></head><body><main>
 <h1>📦 My Orders <span class="badge" id="orderBadge" hidden></span></h1>
 <p id="shopLine"><small>Loading…</small></p>
-<div id="addressPrompt" hidden style="background:#fff3cd;border:2px solid #e0a800;border-radius:12px;padding:14px;margin:10px 0"><b>⚠️ Complete your supplier address</b><br><small>Needed so Book delivery auto-fills pickup address.</small><br><a href="/supplier.html" style="font-weight:900">Add address in Supplier Portal →</a></div>
+<div id="addressPrompt" hidden style="background:#fff3cd;border:2px solid #e0a800;border-radius:12px;padding:14px;margin:10px 0"><b>⚠️ Complete your supplier profile</b><br><small>Needed so Book delivery auto-fills pickup address and sender HP.</small><br><a href="/profile.html" style="font-weight:900">Complete Profile →</a></div>
 <p><a href="/supplier.html">← Back to Supplier Portal</a> · <a href="/wallet.html" style="font-weight:900">👛 Wallet · History · Bank · Cash Out</a> · <a href="/">Shop</a></p>
 <div id="msg" class="msg"></div>
 <section class="card">
@@ -184,6 +184,7 @@ function deliveryText(o){
   var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'');
   return 'SG Delivery booking — PayLater order '+(o.orderId||'')+'\n'
     +'Item: '+items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':'')+'\n'
+    +'Sender: '+(((o.supplierContact&&o.supplierContact.contactPersonName)||o.supplierName||''))+(((o.supplierContact&&o.supplierContact.contactPersonPhone))?' '+(o.supplierContact.contactPersonPhone):'')+'\n'
     +'Pickup (supplier): '+((o.supplierAddress&&o.supplierAddress.address)?o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''):'complete supplier address in Supplier Portal')+'\n'
     +'Recipient: '+(c.name||'')+'\n'
     +'Recipient mobile: '+(c.mobile||'')+'\n'
@@ -199,7 +200,8 @@ function bookingUrl(o,deliveryToken){
     prefill:'1',
     dropoff:addr,
     dropoffUnit:c.unit||'',
-    senderName:o.supplierName||'',
+    senderName:(o.supplierContact&&o.supplierContact.contactPersonName)||o.supplierName||'',
+    senderPhone:(o.supplierContact&&o.supplierContact.contactPersonPhone)||'',
     pickup:(o.supplierAddress&&o.supplierAddress.address?o.supplierAddress.address+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''):''),
     pickupUnit:(o.supplierAddress&&o.supplierAddress.unit)||'',
     recipientName:c.name||'',
@@ -320,12 +322,12 @@ el('notifyBtn').onclick=async function(){
   if(!token){location.href='/supplier.html';return}
   try{
     var me=await api('/api/supplier/me');
-    var sup=me.supplier;el('shopLine').textContent=sup.shopName+(sup.address?' · 📍 '+sup.address+(sup.unit?', '+sup.unit:'')+(sup.postal?' S('+sup.postal+')':''):'')+' — orders for your shop only.';el('addressPrompt').hidden=!!sup.addressComplete;
+    var sup=me.supplier;el('shopLine').textContent=sup.shopName+(sup.address?' · 📍 '+sup.address+(sup.unit?', '+sup.unit:'')+(sup.postal?' S('+sup.postal+')':''):'')+' — orders for your shop only.';el('addressPrompt').hidden=!!sup.profileComplete;
     startOrdersPolling();
   }catch(e){/* api() redirects to supplier login on 401 */}
 })();
 </script>
-<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="/products.html" data-supplier-nav="products"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders" class="active" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="/supplier.html#profile" data-supplier-nav="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
+<nav class="supplier-bottom-nav" aria-label="Supplier"><div class="supplier-bottom-nav-inner"><a href="/products.html" data-supplier-nav="products"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8.2v7.6a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7V8.2a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg><span>Products</span></a><a href="/orders.html" data-supplier-nav="orders" class="active" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg><span>Orders</span></a><a href="/wallet.html" data-supplier-nav="wallet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v13a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1"/><path d="M16.5 14h.01"/></svg><span>Wallet</span></a><a href="/profile.html" data-supplier-nav="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Profile</span></a></div></nav>
 
 <script>
 (function(){

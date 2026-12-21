@@ -260,7 +260,7 @@ function isMissingTable(e) {
 }
 function isMissingColumn(e) {
   return e && (e.code === 'PGRST204' || e.code === '42703' ||
-    /(image_urls|bank_name|bank_account_holder|bank_account_number).*(column|schema cache)|column .*(image_urls|bank_name|bank_account_holder|bank_account_number).*does not exist/i.test(e.message || ''));
+    /(image_urls|bank_name|bank_account_holder|bank_account_number|office_phone|contact_person_name|contact_person_phone).*(column|schema cache)|column .*(image_urls|bank_name|bank_account_holder|bank_account_number|office_phone|contact_person_name|contact_person_phone).*does not exist/i.test(e.message || ''));
 }
 // Before Jayson runs the image_urls column SQL, save main photo only
 // (image_url) instead of failing; extra photos start saving after SQL.
@@ -358,12 +358,35 @@ function validateSupplierBank(body) {
   if (!/^[A-Z0-9]{6,34}$/.test(account)) throw new Error('Bank account number must be 6 to 34 letters/numbers.');
   return { bank_name: bankName, bank_account_holder: holder, bank_account_number: account };
 }
+function supplierContactOf(row) {
+  const r=row||{};
+  return { officePhone:r.office_phone||r.officePhone||'',
+    contactPersonName:r.contact_person_name||r.contactPersonName||'',
+    contactPersonPhone:r.contact_person_phone||r.contactPersonPhone||'' };
+}
+function cleanPhone(v) { return cleanText(v,30).replace(/[^0-9+]/g,'').replace(/(?!^)\+/g,''); }
+function validPhone(v) { const d=String(v||'').replace(/\D/g,''); return d.length>=8&&d.length<=15; }
+function validateSupplierContact(body) {
+  const officePhone=cleanPhone(body&&body.officePhone);
+  const contactPersonName=cleanText(body&&body.contactPersonName,100);
+  const contactPersonPhone=cleanPhone(body&&body.contactPersonPhone);
+  if(!validPhone(officePhone)) throw new Error('Office contact number is required (at least 8 digits).');
+  if(contactPersonName.length<2) throw new Error('Contact person name is required.');
+  if(!validPhone(contactPersonPhone)) throw new Error('Contact person HP number is required (at least 8 digits).');
+  return { office_phone:officePhone, contact_person_name:contactPersonName, contact_person_phone:contactPersonPhone };
+}
 function publicSupplier(row) {
   const a=supplierAddressOf(row);
   const b=supplierBankOf(row);
+  const c=supplierContactOf(row);
+  const addressComplete=!!(a.address && /^\d{6}$/.test(a.postal));
   return { id: row.id, email: row.email, shopName: row.shop_name||row.shopName||'',
+    supplierName: row.shop_name||row.shopName||'',
     address:a.address, postal:a.postal, unit:a.unit,
-    addressComplete: !!(a.address && /^\d{6}$/.test(a.postal)),
+    addressComplete,
+    officePhone:c.officePhone, contactPersonName:c.contactPersonName,
+    contactPersonPhone:c.contactPersonPhone,
+    profileComplete: !!((row.shop_name||row.shopName)&&row.email&&addressComplete&&validPhone(c.officePhone)&&c.contactPersonName&&validPhone(c.contactPersonPhone)),
     bankName:b.bankName, bankAccountHolder:b.bankAccountHolder,
     bankAccountMasked:b.bankAccountMasked,
     bankComplete: !!(b.bankName && b.bankAccountHolder && b.bankAccountMasked) };
@@ -379,7 +402,7 @@ function validateSupplierAddress(body) {
 function makeToken(supplier) {
   const payload = Buffer.from(JSON.stringify({
     sub: supplier.id, email: supplier.email, shopName: supplier.shop_name,
-    address: supplier.address||'', postal: supplier.postal||'', unit: supplier.unit||'',
+    address: supplier.address||'', postal: supplier.postal||'', unit: supplier.unit||'', officePhone: supplier.office_phone||'', contactPersonName: supplier.contact_person_name||'', contactPersonPhone: supplier.contact_person_phone||'',
     exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600,
   })).toString('base64url');
   const sig = crypto.createHmac('sha256', sessionSecret()).update(payload).digest('base64url');
@@ -914,10 +937,13 @@ async function handleSupplier(req, res, pathname, body) {
         let ordersReady = false;
         try { await sb(SUPPLIER_ORDERS + '?select=id&limit=1', 'GET'); ordersReady = true; }
         catch (e) { ordersReady = false; }
+        let profileReady = false;
+        try { await sb(SUPPLIERS + '?select=office_phone,contact_person_name,contact_person_phone&limit=1', 'GET'); profileReady = true; }
+        catch (e) { profileReady = false; }
         let walletReady = false;
         try { await sb(SUPPLIERS + '?select=bank_name,bank_account_holder,bank_account_number&limit=1', 'GET'); walletReady = ordersReady; }
         catch (e) { walletReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, supplierProfile: true, profileReady });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -932,9 +958,12 @@ async function handleSupplier(req, res, pathname, body) {
         const shopName = cleanText(body.shopName, 80);
         if (shopName.length < 2) throw new Error('Shop name is required.');
         const addr = validateSupplierAddress(body);
+        const contact = validateSupplierContact(body);
         const existing = await sb(SUPPLIERS + '?select=id&email=eq.' + encodeURIComponent(email), 'GET');
         if (existing && existing[0]) { sendJson(res, 409, { error: 'Email already registered. Please log in.' }); return; }
-        const created = await sb(SUPPLIERS, 'POST', { email, shop_name: shopName, address: addr.address, postal: addr.postal, unit: addr.unit, password_hash: hashPassword(password) });
+        let created;
+        try { created = await sb(SUPPLIERS, 'POST', { email, shop_name: shopName, address: addr.address, postal: addr.postal, unit: addr.unit, office_phone: contact.office_phone, contact_person_name: contact.contact_person_name, contact_person_phone: contact.contact_person_phone, password_hash: hashPassword(password) }); }
+        catch (e) { if (isMissingColumn(e)) { sendJson(res,503,{error:'Supplier profile setup pending. Please try again later.',setupPending:true}); return; } throw e; }
         const sup = created[0];
         sendJson(res, 200, { token: makeToken(sup), supplier: publicSupplier(sup) });
         return;
@@ -950,23 +979,32 @@ async function handleSupplier(req, res, pathname, body) {
     if (pathname === '/api/supplier/me' && req.method === 'GET') {
       let sup=null;
       try { const rows=await sb(SUPPLIERS+'?select=*&id=eq.'+encodeURIComponent(auth.sub),'GET'); sup=rows&&rows[0]; } catch(e) { if(!isMissingTable(e)) throw e; }
-      sendJson(res, 200, { supplier: publicSupplier(sup||{id:auth.sub,email:auth.email,shop_name:auth.shopName,address:auth.address,postal:auth.postal,unit:auth.unit}) }); return;
+      sendJson(res, 200, { supplier: publicSupplier(sup||{id:auth.sub,email:auth.email,shop_name:auth.shopName,address:auth.address,postal:auth.postal,unit:auth.unit,office_phone:auth.officePhone,contact_person_name:auth.contactPersonName,contact_person_phone:auth.contactPersonPhone}) }); return;
     }
     if (pathname === '/api/supplier/me' && (req.method === 'PATCH' || req.method === 'POST')) {
-      // Address and/or bank account, own profile only. Bank fields are
-      // all-or-nothing; full account number stored server-side only,
-      // response carries the masked display (publicSupplier).
+      // Full profile (name/address/email/office/contact person) and/or
+      // bank account, own profile only. Address-only save stays for
+      // older pages. Bank fields all-or-nothing; masked response.
       const hasAddr = !!(body && (body.address != null || body.postal != null || body.unit != null));
       const hasBank = !!(body && (body.bankName != null || body.bankAccountHolder != null || body.bankAccountNumber != null));
-      if (!hasAddr && !hasBank) throw new Error('Nothing to update.');
+      const hasProfile = !!(body && (body.shopName != null || body.supplierName != null || body.email != null || body.officePhone != null || body.contactPersonName != null || body.contactPersonPhone != null));
+      if (!hasAddr && !hasBank && !hasProfile) throw new Error('Nothing to update.');
       const patch = {};
-      if (hasAddr) Object.assign(patch, validateSupplierAddress(body));
+      if (hasProfile) {
+        const shopName=cleanText(body.shopName!=null?body.shopName:body.supplierName,80);
+        if(shopName.length<2) throw new Error('Supplier name is required.');
+        const email=cleanText(body.email,120).toLowerCase();
+        if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Valid email address is required.');
+        Object.assign(patch,{shop_name:shopName,email},validateSupplierAddress(body),validateSupplierContact(body));
+        const dup=await sb(SUPPLIERS+'?select=id&email=eq.'+encodeURIComponent(email),'GET');
+        if(dup&&dup[0]&&dup[0].id!==auth.sub){sendJson(res,409,{error:'Email already registered by another supplier.'});return;}
+      } else if (hasAddr) Object.assign(patch, validateSupplierAddress(body));
       if (hasBank) Object.assign(patch, validateSupplierBank(body));
       let upd;
       try { upd = await sb(SUPPLIERS+'?id=eq.'+encodeURIComponent(auth.sub),'PATCH',patch); }
       catch (e) {
-        if (hasBank && (isMissingColumn(e) || /bank_(name|account)/.test(e.message || ''))) {
-          sendJson(res, 503, { error: 'Bank account setup pending. Please try again later.', setupPending: true }); return;
+        if ((hasBank||hasProfile) && isMissingColumn(e)) {
+          sendJson(res, 503, { error: (hasProfile?'Supplier profile':'Bank account')+' setup pending. Please try again later.', setupPending: true }); return;
         }
         throw e;
       }
@@ -1071,7 +1109,7 @@ async function handleSupplier(req, res, pathname, body) {
           encodeURIComponent(auth.sub) + '&order=created_at.desc&limit=100', 'GET');
         let profile=null;
         try { const srows=await sb(SUPPLIERS+'?select=*&id=eq.'+encodeURIComponent(auth.sub),'GET'); if(srows&&srows[0]) profile=publicSupplier(srows[0]); } catch(e) {}
-        const orders = (orows || []).filter((r)=>!isCashout(r.data)).map((r)=>{ const o=publicSupplierOrder(r); if(profile) o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit}; return o; });
+        const orders = (orows || []).filter((r)=>!isCashout(r.data)).map((r)=>{ const o=publicSupplierOrder(r); if(profile){o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit};o.supplierContact={officePhone:profile.officePhone,contactPersonName:profile.contactPersonName,contactPersonPhone:profile.contactPersonPhone};o.supplierProfileComplete=profile.profileComplete;} return o; });
         sendJson(res, 200, {
           supplier: profile,
           ordersAvailable: true, setupPending: false,
