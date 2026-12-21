@@ -53,6 +53,10 @@ body{padding-bottom:86px}
 .weekbox.on{background:#0a7a3d;color:#fff;border-color:#0a7a3d}
 .weekbox.on small{color:#d8f3df}
 .weekbox:active{transform:scale(.98)}
+.totalbox{background:#071426;color:#fff;border-radius:14px;padding:14px 16px;margin-top:12px;text-align:center}
+.totalbox .tlabel{font-size:13px;font-weight:700;opacity:.85;text-transform:uppercase;letter-spacing:.04em}
+.totalbox .tamount{font-size:30px;font-weight:900;line-height:1.15}
+.totalbox .tdetail{font-size:14px;font-weight:700;color:#9fe8b1}
 </style></head><body>
 <header><a href="/">← Back to shop</a><h1>🍾 Liquor</h1><div class="sub">All liquor products · SG ROCK MART · Pay weekly, 0% interest</div></header>
 <div class="warn">🔞 18+ only. Age check on delivery. Price to confirm before order.</div>
@@ -65,6 +69,7 @@ body{padding-bottom:86px}
   <h2 id="buyTitle">Buy / Order</h2>
   <div id="buyProduct" class="name"></div>
   <div id="buyPrice" class="weekly"></div>
+  <div id="buyTotalBox" class="totalbox"><div class="tlabel">Total</div><div class="tamount" id="buyTotalAmount">S$0.00</div><div class="tdetail" id="buyTotalDetail"></div></div>
   <div id="buyList" class="note"></div>
   <p class="note" id="buyNote">This sends an order enquiry to SG ROCK MART / PayLater SG. No payment is taken now. Stock and final price will be confirmed with you before any order or payment. 🔞 18+ only — age check on delivery.</p>
   <div id="buyWeeksWrap" style="display:none">
@@ -138,16 +143,29 @@ function buyTotal(){
  const qty=Math.max(1,Math.min(99,Number(document.getElementById('buyQty').value)||1));
  return qty*Number(buyItem.price);
 }
+function buyQtyVal(){return Math.max(1,Math.min(99,Number(document.getElementById('buyQty').value)||1));}
 function updateBuyPrice(){
  const total=buyTotal();
  [4,8,12].forEach(w=>{const el=document.getElementById('weekAmt'+w);if(el)el.textContent='S$'+(total/w).toFixed(2)+' / week';});
  document.querySelectorAll('.weekbox').forEach(b=>b.classList.toggle('on',Number(b.dataset.weeks)===buyWeeks));
+ let detail='';
  if(buyMode==='cart'){
   const{n,t}=cartTotals();
-  document.getElementById('buyPrice').textContent='Total S$'+t.toFixed(2)+' · or S$'+(t/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' · Stock & final price to confirm';
- }else if(buyMode==='bnpl'&&buyItem){
-  document.getElementById('buyPrice').textContent='S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks · Total S$'+total.toFixed(2)+' · 0% interest · Stock & final price to confirm';
+  document.getElementById('buyPrice').textContent='Total S$'+t.toFixed(2)+' for '+n+' bottle'+(n===1?'':'s')+' · or S$'+(t/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' · Stock & final price to confirm';
+  document.getElementById('buyProduct').textContent=n+' bottle'+(n===1?'':'s')+' in cart';
+  detail=n+' bottle'+(n===1?'':'s')+' · or S$'+(t/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks';
+ }else if(buyItem){
+  const qty=buyQtyVal(),unit=Number(buyItem.price);
+  if(buyMode==='bnpl'){
+   document.getElementById('buyPrice').textContent='S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks · Total S$'+total.toFixed(2)+' for '+qty+' bottle'+(qty===1?'':'s')+' · 0% interest · Stock & final price to confirm';
+   detail=qty+' bottle'+(qty===1?'':'s')+' × S$'+unit.toFixed(2)+' · S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks';
+  }else{
+   document.getElementById('buyPrice').textContent='Pay now, no instalment: Total S$'+total.toFixed(2)+' for '+qty+' bottle'+(qty===1?'':'s')+' · Stock & final price to confirm';
+   detail=qty+' bottle'+(qty===1?'':'s')+' × S$'+unit.toFixed(2)+' · pay now, no instalment';
+  }
  }
+ document.getElementById('buyTotalAmount').textContent='Total S$'+total.toFixed(2);
+ document.getElementById('buyTotalDetail').textContent=detail;
 }
 function buyReady(){
  const has=buyMode==='cart'?cart.length>0:!!buyItem;
