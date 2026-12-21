@@ -125,17 +125,33 @@ function deliveryText(o){
     +'Payment: '+payLabel(o)+' — '+payInstruction(o)+'\n'
     +'Note: 🔞 18+ only — check recipient age / ID on delivery. Do not hand over if under 18.';
 }
+function bookingUrl(o){
+  var c=o.customer||{};
+  var items=(o.items&&o.items.length)?o.items.map(function(it){return it.name+' x '+it.qty}).join(', '):(o.product||'Liquor order');
+  var addr=(c.address||'')+(c.postal?' S('+c.postal+')':'');
+  var q=new URLSearchParams({
+    prefill:'1',
+    dropoff:addr,
+    dropoffUnit:c.unit||'',
+    senderName:o.supplierName||'',
+    recipientName:c.name||'',
+    recipientPhone:c.mobile||'',
+    item:items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':''),
+    notes:'PayLater order '+(o.orderId||'')+'. Payment: '+payLabel(o)+' — '+payInstruction(o)+' 🔞 18+ only — check recipient age / ID on delivery. Do not hand over if under 18.'
+  });
+  return 'https://sg-delivery-customer.onrender.com/?'+q.toString();
+}
 async function bookDelivery(o){
   var text=deliveryText(o);
-  var w=window.open('https://sg-delivery-customer.onrender.com','_blank');
+  var w=window.open(bookingUrl(o),'_blank');
   var copied=false;
   try{await navigator.clipboard.writeText(text);copied=true}catch(e){
     try{var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
       document.body.appendChild(ta);ta.select();copied=document.execCommand('copy');document.body.removeChild(ta)}catch(e2){}
   }
-  if(copied)show('✅ Delivery details copied — paste into SG Delivery booking (recipient, address, item note). Fill in your pickup address there.',1);
+  if(copied)show('✅ SG Delivery opened with recipient, address and item already filled in — just add your pickup address. (Details also copied as backup.)',1);
   else show('SG Delivery opened. Copy these details into the booking: '+text);
-  if(!w)show('✅ Delivery details copied. Open SG Delivery: https://sg-delivery-customer.onrender.com and paste into booking.',1);
+  if(!w)show('✅ Delivery details copied. Open SG Delivery: '+bookingUrl(o),1);
 }
 function bookDeliveryBtn(o,d){
   if(o.status!=='confirmed')return;
