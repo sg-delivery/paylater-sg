@@ -52,6 +52,12 @@ small{color:#567}a{color:#075}
 <label>Description<textarea id="pDesc" maxlength="600" rows="3"></textarea></label>
 <button id="saveBtn">Add product — go live now</button>
 <button class="ghost" id="cancelEdit" hidden>Cancel edit</button>
+<h3>Bulk upload (CSV)</h3>
+<p><small>Upload many products at once from a CSV file (max 100). Columns: name, brand, category, price, stock, description. Duplicates already in your list are skipped.</small></p>
+<label class="uploadBtn" for="csvFile" id="csvLabel">📄 Choose CSV file</label>
+<input id="csvFile" type="file" accept=".csv,text/csv" hidden>
+<div id="csvPreview"></div>
+<button id="csvImportBtn" hidden>Import products — go live now</button>
 <h3>My totals</h3><div id="totals">Loading…</div>
 <h3>My products</h3><div id="list"></div>
 </section>
@@ -185,6 +191,55 @@ el('saveBtn').onclick=async function(){
     else show(wasEditing?'Saved — live in shop now':'Product live in shop now',1);
     ['pName','pBrand','pCategory','pPrice','pDesc'].forEach(function(id){el(id).value=''});updateCommission();el('pStock').value=1;clearPhotos();load();
   }catch(e){show(e.message)}finally{el('saveBtn').disabled=false}};
+var csvProducts=[];
+function parseCsv(text){
+  var rows=[],row=[],cur='',q=false;
+  for(var i=0;i<text.length;i++){var c=text[i];
+    if(q){if(c==='"'){if(text[i+1]==='"'){cur+='"';i++}else q=false}else cur+=c}
+    else if(c==='"')q=true;
+    else if(c===','){row.push(cur);cur=''}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(cur);cur='';if(row.join('').trim())rows.push(row);row=[]}
+    else cur+=c;
+  }
+  row.push(cur);if(row.join('').trim())rows.push(row);
+  if(rows.length<2)throw new Error('CSV needs a header row and at least one product.');
+  var head=rows[0].map(function(h){return h.trim().toLowerCase()});
+  function idx(names){for(var k=0;k<names.length;k++){var j=head.indexOf(names[k]);if(j>=0)return j}return -1}
+  var cName=idx(['name','product name','product_name']),cBrand=idx(['brand']),cCat=idx(['category']),
+      cPrice=idx(['price','price_sgd','price_sgd_recommended_book','book price']),cStock=idx(['stock','stock_confirm_before_upload','quantity']),
+      cDesc=idx(['description','desc']),cImg=idx(['image_url','image','photo_url']);
+  if(cName<0||cPrice<0)throw new Error('CSV must have name and price columns.');
+  return rows.slice(1).map(function(r){
+    return{name:(r[cName]||'').trim(),brand:cBrand>=0?(r[cBrand]||'').trim():'',category:cCat>=0?(r[cCat]||'').trim():'',
+      price:Number(String(r[cPrice]||'').replace(/[^0-9.]/g,'')),stock:cStock>=0?Number(r[cStock]||0):1,
+      description:cDesc>=0?(r[cDesc]||'').trim():'',imageUrl:cImg>=0?(r[cImg]||'').trim():''};
+  }).filter(function(p){return p.name});
+}
+el('csvFile').addEventListener('change',async function(){
+  var f=el('csvFile').files&&el('csvFile').files[0];el('csvFile').value='';
+  if(!f)return;
+  try{
+    csvProducts=parseCsv(await f.text());
+    if(csvProducts.length>100){show('Maximum 100 products per import. File has '+csvProducts.length+'.');csvProducts=[];return}
+    var box=el('csvPreview');box.textContent='';
+    var head=document.createElement('div');head.textContent=csvProducts.length+' products ready. First 5:';box.appendChild(head);
+    csvProducts.slice(0,5).forEach(function(p){var d=document.createElement('div');d.textContent='• '+p.name+' — '+money(p.price)+' · stock '+p.stock;box.appendChild(d)});
+    el('csvLabel').textContent='📄 '+f.name+' ('+csvProducts.length+' products)';
+    el('csvImportBtn').hidden=false;
+    show(csvProducts.length+' products ready — tap Import',1);
+  }catch(e){show(e.message)}
+});
+el('csvImportBtn').onclick=async function(){
+  if(!csvProducts.length)return;
+  el('csvImportBtn').disabled=true;
+  try{
+    var j=await api('/api/supplier/products/bulk','POST',{products:csvProducts});
+    var txt='Imported '+j.created+' products — live in shop now.';
+    if(j.skippedDuplicates)txt+=' Skipped '+j.skippedDuplicates+' duplicate(s).';
+    if(j.errors&&j.errors.length)txt+=' '+j.errors.length+' row error(s): '+j.errors.slice(0,3).join(' ');
+    show(txt,1);csvProducts=[];el('csvImportBtn').hidden=true;el('csvPreview').textContent='';el('csvLabel').textContent='📄 Choose CSV file';load();
+  }catch(e){show(e.message)}finally{el('csvImportBtn').disabled=false}
+};
 (async function(){
   try{var st=await api('/api/supplier/status');if(!st.ready)show('Supplier portal setup pending. Please try again later.')}catch(e){}
   if(token){try{var me=await api('/api/supplier/me');enter(me.supplier)}catch(e){token='';localStorage.removeItem('paylater_supplier_token')}}

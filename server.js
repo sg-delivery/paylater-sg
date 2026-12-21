@@ -446,7 +446,7 @@ async function handleSupplier(req, res, pathname, body) {
         let multiPhotoReady = false;
         try { await sb(SUPPLIER_ITEMS + '?select=image_urls&limit=1', 'GET'); multiPhotoReady = true; }
         catch (e) { multiPhotoReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100 });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -523,6 +523,42 @@ async function handleSupplier(req, res, pathname, body) {
     if (pathname === '/api/supplier/products' && req.method === 'GET') {
       const rows = await sb(SUPPLIER_ITEMS + '?select=*&supplier_id=eq.' + encodeURIComponent(auth.sub) + '&order=created_at.desc', 'GET');
       sendJson(res, 200, { products: (rows || []).map(publicItem) }); return;
+    }
+    if (pathname === '/api/supplier/products/bulk' && req.method === 'POST') {
+      // Bulk CSV import (2026-12-21): logged-in supplier imports own
+      // products only. Supplier id/shop are stamped from the token, never
+      // from the file. Duplicates (same name, case-insensitive, already in
+      // this supplier's list or repeated in the file) are skipped so
+      // re-importing the same CSV does not create doubles.
+      if (!rateLimit('bulk:' + auth.sub, 10, 3600 * 1000)) { sendJson(res, 429, { error: 'Too many bulk imports. Try again later.' }); return; }
+      const rowsIn = body && body.products;
+      if (!Array.isArray(rowsIn) || !rowsIn.length) throw new Error('No products in file.');
+      if (rowsIn.length > 100) throw new Error('Maximum 100 products per bulk import.');
+      const existing = await sb(SUPPLIER_ITEMS + '?select=name&supplier_id=eq.' + encodeURIComponent(auth.sub), 'GET');
+      const seen = new Set((existing || []).map((r) => String(r.name || '').trim().toLowerCase()));
+      const toCreate = []; const skipped = []; const errors = [];
+      rowsIn.forEach((row, i) => {
+        try {
+          const data = validateProduct(row || {});
+          const key = data.name.trim().toLowerCase();
+          if (seen.has(key)) { skipped.push(data.name); return; }
+          seen.add(key);
+          toCreate.push(Object.assign({}, data, { supplier_id: auth.sub, supplier_name: auth.shopName || '' }));
+        } catch (e) { errors.push('Row ' + (i + 2) + ': ' + e.message); }
+      });
+      let created = [];
+      if (toCreate.length) {
+        created = await writeItem(SUPPLIER_ITEMS, 'POST', toCreate);
+        shopCache.at = 0;
+      }
+      sendJson(res, 200, {
+        created: (created || []).length,
+        skippedDuplicates: skipped.length,
+        skipped,
+        errors,
+        live: true,
+      });
+      return;
     }
     if (pathname === '/api/supplier/products' && req.method === 'POST') {
       if (!rateLimit('write:' + auth.sub, 60, 3600 * 1000)) { sendJson(res, 429, { error: 'Too many product changes. Try again later.' }); return; }
@@ -613,7 +649,8 @@ const server = http.createServer((req, res) => {
   }
   if (pathname.startsWith('/api/supplier/')) {
     if (req.method === 'GET') { handleSupplier(req, res, pathname, {}); return; }
-    const limit = pathname === '/api/supplier/upload-photo' ? 3 * 1024 * 1024 : 64 * 1024;
+    const limit = pathname === '/api/supplier/upload-photo' ? 3 * 1024 * 1024
+      : pathname === '/api/supplier/products/bulk' ? 512 * 1024 : 64 * 1024;
     readJsonBody(req, res, limit, (body) => handleSupplier(req, res, pathname, body));
     return;
   }
