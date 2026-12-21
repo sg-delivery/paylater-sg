@@ -32,7 +32,15 @@ let items=[],cat='All';
 const IMAGE_OVERRIDES={
  'the dalmore 12yrs sherry cask 700ml':'https://cdn.shopify.com/s/files/1/0646/4762/6918/files/23_f0aa9bef-94a9-473a-85ce-42657ffa9cee.webp?v=1794902263',
  'jura 12yrs 700ml':'https://theliquidcollection.com/cdn/shop/files/260_68eab511-2e44-44bf-a353-9ca7c9f1237b.webp?v=1795402379&width=800',
- 'tamnavulin double cask 700ml':'https://finespiritscy.com/wp-content/uploads/2023/09/Tamnavulin-Double-Cask-700ml-FSCY-1200x1200.jpg'
+ 'tamnavulin double cask 700ml':'https://finespiritscy.com/wp-content/uploads/2023/09/Tamnavulin-Double-Cask-700ml-FSCY-1200x1200.jpg',
+ 'shackleton blended malt 700ml':'https://cdn.shopify.com/s/files/1/0667/3711/1320/files/Mackinlay_sShackleton700ml.png?v=1757051237&width=800',
+ 'whyte & mackay blended scotch 700ml':'https://theliquidcollection.com/cdn/shop/files/wm-1.webp?v=1752051602&width=800',
+ 'emperador light brandy 750ml':'https://cdn.tatlerasia.com/tatlerasia/i/2022/06/28173915-emperador_cover_611x1500.jpg',
+ 'the bar premium dry gin 750ml':'https://s3.ap-south-1.amazonaws.com/catalog-india.citydrinks.com/products/2a8fc80d-eaa7-409e-97f2-483ee105e9a5.webp',
+ 'nordes atlantic galician gin 700ml':'https://theliquidcollection.com/cdn/shop/files/NG.webp?v=1750925618&width=800',
+ 'duck hunter marlborough sauvignon blanc 750ml':'https://theliquidcollection.com/cdn/shop/files/DuckHunterMarlboroughSauvignonBlanc-75cl.webp?v=1777974717&width=800',
+ 'kangaroo ridge chardonnay 750ml':'https://theliquidcollection.com/cdn/shop/files/kangarooridgechardonaat.jpg?v=1778225726&width=800',
+ 'chateau tanunda grand barossa riesling 750ml':'https://theliquidcollection.com/cdn/shop/files/ChateauTanundaGrandBarossaRiesling.jpg?v=1778224924&width=800'
 };
 function productImage(p){return p.image||p.image_url||p.imageUrl||IMAGE_OVERRIDES[String(p.name||'').trim().toLowerCase()]||'';}
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
