@@ -113,6 +113,23 @@ button,.navbtn,.addbtn,.uploadBtn{font-size:19px;line-height:1.3;padding:18px 26
 .order-tools input[type=date]{width:auto;padding:10px 12px;border:1px solid #ccd;border-radius:12px;font-size:16px;background:#fff}
 #orderCount{font-weight:800}
 @media(min-width:900px){.chip{font-size:17px;padding:13px 19px;min-height:52px}.order-tools input[type=search],.order-tools input[type=date]{font-size:19px;min-height:60px;padding:14px 16px}}
+
+/* Order record table like Jayson's sheet (2026-12-21) */
+.record-head{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-top:18px}
+.record-head h3{margin:0}
+.record-btns{display:flex;gap:8px;flex-wrap:wrap}
+.record-btns button{margin-top:0}
+.record-wrap{overflow-x:auto;border:1px solid #d8e2d8;border-radius:14px;margin:10px 0 18px;background:#fff;-webkit-overflow-scrolling:touch}
+table.order-record{border-collapse:collapse;width:100%;min-width:1020px;font-size:15px;line-height:1.4}
+table.order-record th{background:#d7df23;color:#111;text-align:left;padding:11px 10px;border:1px solid #b9c48a;white-space:nowrap}
+table.order-record td{padding:9px 10px;border:1px solid #dfe7df;vertical-align:middle}
+table.order-record tbody tr:nth-child(even){background:#f7faf7}
+table.order-record td.num,table.order-record th.num{text-align:right;white-space:nowrap}
+table.order-record tfoot td{background:#eef6e6;font-weight:900}
+.record-thumb{flex:none;width:56px;height:56px;border-radius:10px;font-size:12px}
+.record-item{font-weight:800;overflow-wrap:anywhere}
+.record-sub{color:#567;font-size:13px}
+@media(min-width:900px){table.order-record{font-size:17px}table.order-record th,table.order-record td{padding:13px 12px}.record-thumb{width:64px;height:64px;font-size:13px}.record-sub{font-size:14px}}
 </style></head><body><main>
 <h1>PayLater SG Supplier</h1>
 <p>Add your product — it shows in the PayLater shop <b>directly, no approval wait</b>.</p>
@@ -185,6 +202,9 @@ button,.navbtn,.addbtn,.uploadBtn{font-size:19px;line-height:1.3;padding:18px 26
 <div class="order-filter-row" id="orderStatusBtns"><span class="flabel">Status:</span><button type="button" class="chip on" data-status="all">All</button><button type="button" class="chip" data-status="new">New</button><button type="button" class="chip" data-status="seen">Seen</button><button type="button" class="chip" data-status="confirmed">Confirmed</button><button type="button" class="chip" data-status="cancelled">Cancelled</button><button type="button" class="chip" id="orderClear">Clear</button></div>
 <div id="orderCount"></div>
 </div>
+<div class="record-head"><h3>📋 Order record</h3><div class="record-btns"><button type="button" class="ghost" id="recordPrint">🖨️ Print record</button><button type="button" class="ghost" id="recordCsv">⬇️ Download Excel (CSV)</button></div></div>
+<p><small>Record table follows the search / date / status filter above. Print and Excel use the same filtered orders.</small></p>
+<div class="record-wrap"><table class="order-record" id="orderRecord"><thead><tr><th>Photo</th><th>Item name</th><th class="num">Total</th><th>Payment By</th><th class="num">Amount</th><th class="num">Company commission</th><th>Instalment</th><th class="num">SG Delivery fare</th><th>Customer</th><th>Deliver address</th></tr></thead><tbody id="orderRecordBody"><tr><td colspan="10">Loading orders…</td></tr></tbody><tfoot id="orderRecordFoot"></tfoot></table></div>
 <div id="orders">Loading orders…</div>
 <h3 id="walletBox">👛 My Wallet</h3>
 <div id="wallet" style="background:#e6f6ec;border-radius:12px;padding:14px;margin:10px 0">Loading wallet…</div>
@@ -544,6 +564,154 @@ function orderMatches(o){
   return q.split(/\s+/).every(function(w){return hay.indexOf(w)>=0});
 }
 function filteredOrders(){return allOrders.filter(orderMatches)}
+// Order record table like Jayson's sheet (2026-12-21): one row per item
+// from the FILTERED orders. Amount = item line amount; commission is
+// split across items so rows add up to the order commission; SG
+// Delivery fare shows on the first item row only (never double-counted).
+function recordRows(list){
+  var rows=[];
+  (list||[]).forEach(function(o){
+    var c=o.customer||{};
+    var items=(o.items&&o.items.length)?o.items:(o.product?[{name:o.product,qty:o.bottles||o.qty||1,lineTotal:o.total,category:o.category||'',brand:o.brand||'',image:o.image||''}]:[{name:'Order',qty:o.bottles||1,lineTotal:o.total,category:'',image:''}]);
+    var total=Number(o.total||0),comm=Number(o.commissionAmount||0),allocated=0;
+    items.forEach(function(it,idx){
+      var qty=Number(it.qty||1);
+      var line=it.lineTotal!=null?Number(it.lineTotal):(it.unitPrice!=null?Number(it.unitPrice)*qty:(idx===0?total:0));
+      var share;
+      if(idx===items.length-1)share=Math.round((comm-allocated)*100)/100;
+      else{share=total>0?Math.round(comm*line/total*100)/100:Math.round(comm/items.length*100)/100;allocated+=share}
+      rows.push({
+        photo:it.image||'',category:it.category||'',brand:it.brand||'',
+        item:it.name||it.product||'Item',
+        sub:[o.orderId,orderWhen(o.created_at),String(o.status||'').toUpperCase()].filter(Boolean).join(' · '),
+        qty:qty,totalLabel:qty+(o.bottles?' bottle'+(qty===1?'':'s'):' item'+(qty===1?'':'s')),
+        paymentBy:payLabel(o),amount:line,commission:share,
+        instalment:((o.mode==='bnpl'||o.mode==='cart')&&o.weeks)?(o.weeks+' weeks · '+money(o.weeklyAmount)+'/week'):'no',
+        fare:idx===0?Number(o.deliveryFare||0):null,
+        customer:c.name||'',
+        address:(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'')
+      });
+    });
+  });
+  return rows;
+}
+function recordTotals(rows){
+  return rows.reduce(function(t,r){
+    t.qty+=r.qty;t.amount+=r.amount;t.commission+=r.commission;t.fare+=Number(r.fare||0);return t;
+  },{qty:0,amount:0,commission:0,fare:0});
+}
+function renderOrderRecord(list){
+  var body=el('orderRecordBody'),foot=el('orderRecordFoot');
+  if(!body||!foot)return;
+  var rows=recordRows(list);
+  body.textContent='';foot.textContent='';
+  var printBtn=el('recordPrint'),csvBtn=el('recordCsv');
+  if(printBtn)printBtn.disabled=!rows.length;
+  if(csvBtn)csvBtn.disabled=!rows.length;
+  if(!rows.length){
+    var tr=document.createElement('tr'),td=document.createElement('td');
+    td.colSpan=10;td.textContent='No orders match this search / date / status.';
+    tr.appendChild(td);body.appendChild(tr);return;
+  }
+  rows.forEach(function(r){
+    var tr=document.createElement('tr');
+    function cell(text,num){
+      var td=document.createElement('td');if(num)td.className='num';
+      td.textContent=text==null?'':String(text);tr.appendChild(td);return td;
+    }
+    var ph=document.createElement('td');
+    var thumb=orderItemThumb({image:r.photo,category:r.category,name:r.item});
+    thumb.classList.add('record-thumb');ph.appendChild(thumb);tr.appendChild(ph);
+    var itemTd=document.createElement('td');
+    var nm=document.createElement('div');nm.className='record-item';nm.textContent=r.item;itemTd.appendChild(nm);
+    var sub=[r.category,r.brand].filter(Boolean).join(' · ');
+    if(sub){var s1=document.createElement('div');s1.className='record-sub';s1.textContent=sub;itemTd.appendChild(s1)}
+    if(r.sub){var s2=document.createElement('div');s2.className='record-sub';s2.textContent=r.sub;itemTd.appendChild(s2)}
+    tr.appendChild(itemTd);
+    cell(r.totalLabel,true);cell(r.paymentBy);cell(money(r.amount),true);
+    cell(money(r.commission),true);cell(r.instalment);
+    cell(r.fare==null?'':money(r.fare),true);cell(r.customer);cell(r.address);
+    body.appendChild(tr);
+  });
+  var t=recordTotals(rows),ftr=document.createElement('tr');
+  ['','TOTAL',t.qty,'',money(t.amount),money(t.commission),'',money(t.fare),'',''].forEach(function(v,i){
+    var td=document.createElement('td');if([2,4,5,7].indexOf(i)>=0)td.className='num';
+    td.textContent=String(v);ftr.appendChild(td);
+  });
+  foot.appendChild(ftr);
+}
+function csvCell(v){
+  var s=v==null?'':String(v);
+  if(/^[=+\-@\t\r]/.test(s))s="'"+s;
+  return '"'+s.replace(/"/g,'""')+'"';
+}
+function recordCsvText(rows){
+  var head=['Photo','Item name','Total','Payment By','Amount','Company commission','Instalment','SG Delivery fare','Customer','Deliver address'];
+  var lines=[head.map(csvCell).join(',')];
+  rows.forEach(function(r){
+    lines.push([r.photo,r.item,r.qty,r.paymentBy,r.amount.toFixed(2),r.commission.toFixed(2),
+      r.instalment,r.fare==null?'':r.fare.toFixed(2),r.customer,r.address].map(csvCell).join(','));
+  });
+  var t=recordTotals(rows);
+  lines.push(['','TOTAL',t.qty,'',t.amount.toFixed(2),t.commission.toFixed(2),'',t.fare.toFixed(2),'',''].map(csvCell).join(','));
+  return '\ufeff'+lines.join('\r\n')+'\r\n';
+}
+function downloadOrderRecordCsv(){
+  var rows=recordRows(filteredOrders());
+  if(!rows.length){show('No orders to download. Change search / date / status first.');return}
+  var blob=new Blob([recordCsvText(rows)],{type:'text/csv;charset=utf-8'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='order-record-'+dayKey(new Date())+'.csv';
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href)},1000);
+  show('Excel (CSV) downloaded — '+rows.length+' record row(s). Open it in Excel or Google Sheets.',1);
+}
+function recordFilterSummary(){
+  var parts=[];
+  if(orderFilter.q.trim())parts.push('Search: '+orderFilter.q.trim());
+  parts.push('Date: '+(orderFilter.range==='date'?orderFilter.date:orderFilter.range));
+  parts.push('Status: '+orderFilter.status);
+  return parts.join(' · ');
+}
+function printOrderRecord(){
+  var list=filteredOrders(),rows=recordRows(list);
+  if(!rows.length){show('No orders to print. Change search / date / status first.');return}
+  var t=recordTotals(rows);
+  var body=rows.map(function(r){
+    return '<tr><td class="ph">'+printItemThumb({image:r.photo,category:r.category,name:r.item})+'</td>'
+      +'<td><b>'+escHtml(r.item)+'</b>'+(r.sub?'<br><span class="muted">'+escHtml(r.sub)+'</span>':'')+'</td>'
+      +'<td class="r">'+escHtml(r.totalLabel)+'</td><td>'+escHtml(r.paymentBy)+'</td>'
+      +'<td class="r">'+money(r.amount)+'</td><td class="r">'+money(r.commission)+'</td>'
+      +'<td>'+escHtml(r.instalment)+'</td><td class="r">'+(r.fare==null?'':money(r.fare))+'</td>'
+      +'<td>'+escHtml(r.customer)+'</td><td>'+escHtml(r.address)+'</td></tr>';
+  }).join('');
+  var html='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Order Record</title>'
+    +'<style>@page{size:landscape;margin:12mm}body{font-family:Arial,sans-serif;color:#111;margin:18px}'
+    +'h1{margin:0 0 6px;font-size:24px}.muted{color:#555;font-size:12px}'
+    +'table{width:100%;border-collapse:collapse;margin-top:14px;font-size:13px}'
+    +'th{background:#d7df23;border:1px solid #999;padding:8px;text-align:left}'
+    +'td{border:1px solid #bbb;padding:7px;vertical-align:middle}td.r,th.r{text-align:right;white-space:nowrap}'
+    +'td.ph{width:64px}.thumb{position:relative;width:56px;height:56px;border-radius:8px;overflow:hidden;background:#263238;color:#fff;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:bold;font-size:12px}'
+    +'.thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;background:#fff}'
+    +'tfoot td{background:#eef6e6;font-weight:bold}'
+    +'@media print{button{display:none}}</style></head><body>'
+    +'<h1>Order Record</h1>'
+    +'<p class="muted">'+list.length+' order(s) · '+rows.length+' item row(s) · '+escHtml(recordFilterSummary())
+    +' · Printed '+escHtml(new Date().toLocaleString('en-SG'))+'</p>'
+    +'<table><thead><tr><th>Photo</th><th>Item name</th><th class="r">Total</th><th>Payment By</th>'
+    +'<th class="r">Amount</th><th class="r">Company commission</th><th>Instalment</th>'
+    +'<th class="r">SG Delivery fare</th><th>Customer</th><th>Deliver address</th></tr></thead>'
+    +'<tbody>'+body+'</tbody>'
+    +'<tfoot><tr><td></td><td>TOTAL</td><td class="r">'+t.qty+'</td><td></td>'
+    +'<td class="r">'+money(t.amount)+'</td><td class="r">'+money(t.commission)+'</td><td></td>'
+    +'<td class="r">'+money(t.fare)+'</td><td></td><td></td></tr></tfoot></table>'
+    +'<script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script>'
+    +'</body></html>';
+  var w=window.open('','_blank');
+  if(!w){show('Print window blocked. Allow pop-ups for this site, then tap Print record again.');return}
+  w.document.open();w.document.write(html);w.document.close();
+}
 function syncOrderFilterUI(){
   document.querySelectorAll('#orderDateBtns [data-range]').forEach(function(b){
     b.classList.toggle('on',b.getAttribute('data-range')===orderFilter.range)});
@@ -555,6 +723,7 @@ function renderOrders(){
   var list=filteredOrders();
   var total=list.reduce(function(s,o){return s+Number(o.total||0)},0);
   el('orderCount').textContent=allOrders.length?(list.length+' of '+allOrders.length+' order'+(allOrders.length===1?'':'s')+' · Total '+money(total)):'';
+  renderOrderRecord(list);
   box.textContent='';
   if(!allOrders.length){box.textContent='No orders yet. New orders will show here.';return}
   if(!list.length){box.textContent='No orders match this search / date / status. Tap Clear to show all.';return}
@@ -608,7 +777,7 @@ async function loadOrders(){
     var badge=el('orderBadge');
     if(j.setupPending||j.ordersAvailable===false){
       badge.hidden=true;var bt0=el('orderBadgeTop');if(bt0)bt0.hidden=true;
-      el('orderCount').textContent='';box.textContent='Orders setup pending — order saving is not switched on yet. Customer orders still come by email for now.';
+      el('orderCount').textContent='';renderOrderRecord([]);box.textContent='Orders setup pending — order saving is not switched on yet. Customer orders still come by email for now.';
       return;
     }
     var n=j.newCount||0;
@@ -643,6 +812,8 @@ el('orderStatusBtns').addEventListener('click',function(e){
   orderFilter.status=b.getAttribute('data-status');
   syncOrderFilterUI();renderOrders();
 });
+el('recordPrint').onclick=function(){printOrderRecord()};
+el('recordCsv').onclick=function(){downloadOrderRecordCsv()};
 el('orderClear').onclick=function(){
   orderFilter={q:'',range:'all',date:'',status:'all'};
   el('orderSearch').value='';el('orderDate').value='';
