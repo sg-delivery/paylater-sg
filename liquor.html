@@ -28,6 +28,11 @@ input{flex:1;min-width:180px;padding:12px;border:1px solid #cfd8cf;border-radius
 <script>
 const LIQ=/liquor|whisky|whiskey|wine|gin|vodka|tequila|rum|brandy|cognac|champagne|beer|spirits|liqueur|mezcal|aperitif|amaro|grappa|port|sherry/i;
 let items=[],cat='All';
+// Supplier-approved photo overrides by exact product name (Jayson approved 2026-12-21; source shop photo, copyright risk noted).
+const IMAGE_OVERRIDES={
+ 'the dalmore 12yrs sherry cask 700ml':'https://cdn.shopify.com/s/files/1/0646/4762/6918/files/23_f0aa9bef-94a9-473a-85ce-42657ffa9cee.webp?v=1794902263'
+};
+function productImage(p){return p.image||p.image_url||p.imageUrl||IMAGE_OVERRIDES[String(p.name||'').trim().toLowerCase()]||'';}
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function isLiquor(p){return /sg rock mart/i.test(p.supplierName||'')||LIQ.test([p.category,p.description,p.name,p.brand].join(' '));}
 function render(){
@@ -35,7 +40,8 @@ function render(){
  const list=items.filter(p=>(cat==='All'||p.category===cat)&&(!q||[p.name,p.brand,p.category].join(' ').toLowerCase().includes(q)));
  document.getElementById('count').textContent=list.length+' liquor products';
  document.getElementById('grid').innerHTML=list.map(p=>{
-  const img=p.image?'<img src="'+esc(p.image)+'" alt="">':esc(p.category||'Liquor');
+  const src=productImage(p);
+  const img=src?'<img src="'+esc(src)+'" alt="'+esc(p.name)+'" loading="lazy" onerror="this.parentNode.textContent=\''+esc(p.category||'Liquor')+'\'">':esc(p.category||'Liquor');
   const weekly=(Number(p.price)/12).toFixed(2);
   return '<article class="card"><div class="thumb">'+img+'</div><div class="cat">'+esc(p.category)+'</div><div class="name">'+esc(p.name)+'</div><div class="desc">'+esc(p.description)+'</div><div class="price">S$'+Number(p.price).toFixed(2)+'</div><div class="weekly">S$'+weekly+' / week × 12</div><div class="stock">'+(Number(p.stock)>0?'Stock: '+esc(p.stock):'Stock to confirm')+' · '+esc(p.supplierName)+'</div></article>';
  }).join('')||'<div class="msg">No liquor found.</div>';
