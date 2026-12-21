@@ -30,7 +30,8 @@ const LIQ=/liquor|whisky|whiskey|wine|gin|vodka|tequila|rum|brandy|cognac|champa
 let items=[],cat='All';
 // Supplier-approved photo overrides by exact product name (Jayson approved 2026-12-21; source shop photo, copyright risk noted).
 const IMAGE_OVERRIDES={
- 'the dalmore 12yrs sherry cask 700ml':'https://cdn.shopify.com/s/files/1/0646/4762/6918/files/23_f0aa9bef-94a9-473a-85ce-42657ffa9cee.webp?v=1794902263'
+ 'the dalmore 12yrs sherry cask 700ml':'https://cdn.shopify.com/s/files/1/0646/4762/6918/files/23_f0aa9bef-94a9-473a-85ce-42657ffa9cee.webp?v=1794902263',
+ 'jura 12yrs 700ml':'https://theliquidcollection.com/cdn/shop/files/260_68eab511-2e44-44bf-a353-9ca7c9f1237b.webp?v=1795402379&width=800'
 };
 function productImage(p){return p.image||p.image_url||p.imageUrl||IMAGE_OVERRIDES[String(p.name||'').trim().toLowerCase()]||'';}
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
