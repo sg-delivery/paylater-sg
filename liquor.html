@@ -47,6 +47,12 @@ body{padding-bottom:86px}
 .send:disabled{background:#9db8a4;cursor:not-allowed}
 .cancel{display:block;width:100%;margin-top:10px;background:#fff;color:#102018;border:1px solid #cfd8cf;border-radius:12px;padding:13px;font-weight:800;cursor:pointer}
 .note{color:#5b6b5e;font-size:13px;line-height:1.45}
+.weeks{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:6px}
+.weekbox{background:#fff;color:#102018;border:2px solid #cfd8cf;border-radius:12px;padding:12px 6px;font-size:15px;font-weight:900;cursor:pointer;text-align:center}
+.weekbox small{display:block;font-size:12px;font-weight:700;color:#5b6b5e;margin-top:3px}
+.weekbox.on{background:#0a7a3d;color:#fff;border-color:#0a7a3d}
+.weekbox.on small{color:#d8f3df}
+.weekbox:active{transform:scale(.98)}
 </style></head><body>
 <header><a href="/">← Back to shop</a><h1>🍾 Liquor</h1><div class="sub">All liquor products · SG ROCK MART · Pay weekly, 0% interest</div></header>
 <div class="warn">🔞 18+ only. Age check on delivery. Price to confirm before order.</div>
@@ -61,6 +67,14 @@ body{padding-bottom:86px}
   <div id="buyPrice" class="weekly"></div>
   <div id="buyList" class="note"></div>
   <p class="note" id="buyNote">This sends an order enquiry to SG ROCK MART / PayLater SG. No payment is taken now. Stock and final price will be confirmed with you before any order or payment. 🔞 18+ only — age check on delivery.</p>
+  <div id="buyWeeksWrap" style="display:none">
+   <label>Pay by</label>
+   <div class="weeks" role="group" aria-label="Pay by weeks">
+    <button type="button" class="weekbox" data-weeks="4">4 weeks<small id="weekAmt4"></small></button>
+    <button type="button" class="weekbox" data-weeks="8">8 weeks<small id="weekAmt8"></small></button>
+    <button type="button" class="weekbox on" data-weeks="12">12 weeks<small id="weekAmt12"></small></button>
+   </div>
+  </div>
   <label for="buyQty">Quantity</label>
   <input id="buyQty" type="number" min="1" max="99" value="1" inputmode="numeric">
   <label for="buyName">Your name</label>
@@ -80,7 +94,7 @@ body{padding-bottom:86px}
 </div>
 <script>
 const LIQ=/liquor|whisky|whiskey|wine|gin|vodka|tequila|rum|brandy|cognac|champagne|beer|spirits|liqueur|mezcal|aperitif|amaro|grappa|port|sherry/i;
-let items=[],cat='All',currentList=[],buyItem=null,buyMode='full';
+let items=[],cat='All',currentList=[],buyItem=null,buyMode='full',buyWeeks=12;
 let cart=[];try{cart=JSON.parse(localStorage.getItem('paylaterLiquorCart')||'[]');if(!Array.isArray(cart))cart=[];}catch(e){cart=[];}
 function saveCart(){try{localStorage.setItem('paylaterLiquorCart',JSON.stringify(cart));}catch(e){}renderCart();}
 function cartTotals(){const n=cart.reduce((s,x)=>s+x.qty,0),t=cart.reduce((s,x)=>s+x.qty*Number(x.price||0),0);return{n,t};}
@@ -118,6 +132,23 @@ function render(){
  document.querySelectorAll('[data-buynow]').forEach(b=>b.onclick=()=>openBuy(currentList[Number(b.dataset.buynow)],'full'));
  document.querySelectorAll('[data-bnpl]').forEach(b=>b.onclick=()=>openBuy(currentList[Number(b.dataset.bnpl)],'bnpl'));
 }
+function buyTotal(){
+ if(buyMode==='cart')return cartTotals().t;
+ if(!buyItem)return 0;
+ const qty=Math.max(1,Math.min(99,Number(document.getElementById('buyQty').value)||1));
+ return qty*Number(buyItem.price);
+}
+function updateBuyPrice(){
+ const total=buyTotal();
+ [4,8,12].forEach(w=>{const el=document.getElementById('weekAmt'+w);if(el)el.textContent='S$'+(total/w).toFixed(2)+' / week';});
+ document.querySelectorAll('.weekbox').forEach(b=>b.classList.toggle('on',Number(b.dataset.weeks)===buyWeeks));
+ if(buyMode==='cart'){
+  const{n,t}=cartTotals();
+  document.getElementById('buyPrice').textContent='Total S$'+t.toFixed(2)+' · or S$'+(t/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' · Stock & final price to confirm';
+ }else if(buyMode==='bnpl'&&buyItem){
+  document.getElementById('buyPrice').textContent='S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks · Total S$'+total.toFixed(2)+' · 0% interest · Stock & final price to confirm';
+ }
+}
 function buyReady(){
  const has=buyMode==='cart'?cart.length>0:!!buyItem;
  const qtyOk=buyMode==='cart'||Number(document.getElementById('buyQty').value)>=1;
@@ -125,7 +156,8 @@ function buyReady(){
  document.getElementById('buySend').disabled=!ok;
 }
 function openBuy(p,mode){
- buyMode=mode||'full';
+ buyMode=mode||'full';buyWeeks=12;
+ document.getElementById('buyWeeksWrap').style.display=(buyMode==='bnpl'||buyMode==='cart')?'':'none';
  const qtyWrap=document.getElementById('buyQty');qtyWrap.previousElementSibling.style.display=buyMode==='cart'?'none':'';qtyWrap.style.display=buyMode==='cart'?'none':'';
  if(buyMode==='cart'){
   if(!cart.length)return;buyItem=null;const{n,t}=cartTotals();
@@ -144,11 +176,14 @@ function openBuy(p,mode){
   }
   document.getElementById('buyProduct').textContent=p.name;
  }
+ updateBuyPrice();
  document.getElementById('buyAge').checked=false;buyReady();
  document.getElementById('buyModal').classList.add('open');
 }
 function closeBuy(){document.getElementById('buyModal').classList.remove('open');}
 ['buyQty','buyName','buyPhone','buyAddress','buyPostal','buyUnit','buyAge'].forEach(id=>document.getElementById(id).addEventListener('input',buyReady));
+document.getElementById('buyQty').addEventListener('input',updateBuyPrice);
+document.querySelectorAll('.weekbox').forEach(b=>b.onclick=()=>{buyWeeks=Number(b.dataset.weeks)||12;updateBuyPrice();});
 document.getElementById('buyAge').addEventListener('change',buyReady);
 document.getElementById('buyCancel').onclick=closeBuy;
 document.getElementById('buyModal').addEventListener('click',e=>{if(e.target.id==='buyModal')closeBuy();});
@@ -160,14 +195,14 @@ document.getElementById('buySend').onclick=()=>{
  if(buyMode==='cart'){
   if(!cart.length)return;const{n,t}=cartTotals();
   subject='Liquor order enquiry: cart ('+n+' items)';
-  lines=['I want to order (cart):',...cart.map(x=>'- '+x.name+' x '+x.qty+' = S$'+(x.qty*Number(x.price)).toFixed(2)),'Total listed price: S$'+t.toFixed(2),'Or buy now pay later: S$'+(t/12).toFixed(2)+' / week x 12'];
+  lines=['I want to order (cart):',...cart.map(x=>'- '+x.name+' x '+x.qty+' = S$'+(x.qty*Number(x.price)).toFixed(2)),'Total listed price: S$'+t.toFixed(2),'Or buy now pay later: S$'+(t/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks'];
  }else{
   if(!buyItem)return;
   const qty=Math.max(1,Math.min(99,Number(document.getElementById('buyQty').value)||1));
   const total=qty*Number(buyItem.price);
   if(buyMode==='bnpl'){
    subject='Liquor buy now pay later enquiry: '+buyItem.name;
-   lines=['I want to buy now pay later:',buyItem.name,'Quantity: '+qty,'Weekly: S$'+(total/12).toFixed(2)+' / week x 12 weeks','Total listed price: S$'+total.toFixed(2)+' (0% interest)'];
+   lines=['I want to buy now pay later:',buyItem.name,'Quantity: '+qty,'Pay by: '+buyWeeks+' weeks','Weekly: S$'+(total/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks','Total listed price: S$'+total.toFixed(2)+' (0% interest)'];
   }else{
    subject='Liquor buy now enquiry: '+buyItem.name;
    lines=['I want to buy now (full price):',buyItem.name,'Quantity: '+qty,'Full listed price: S$'+total.toFixed(2)];
