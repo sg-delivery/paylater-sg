@@ -81,6 +81,17 @@ button,.navbtn,.addbtn,.uploadBtn{font-size:19px;line-height:1.3;padding:18px 26
 #orders:has(>.order:only-child){grid-template-columns:1fr}
 .topbar{gap:14px}
 }
+
+/* Order search + date/status filters (2026-12-21, Jayson) */
+.order-tools{margin:14px 0;display:grid;gap:10px}
+.order-tools input[type=search]{width:100%;box-sizing:border-box;padding:13px;border:1px solid #ccd;border-radius:12px;font-size:16px;background:#fff}
+.order-filter-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.order-filter-row .flabel{font-weight:800;color:#345}
+.chip{border:1px solid #b9c9ba;background:#fff;color:#122;border-radius:999px;padding:9px 13px;font-weight:700;cursor:pointer;margin:0}
+.chip.on{background:#0a7a42;color:#fff;border-color:#0a7a42}
+.order-tools input[type=date]{width:auto;padding:10px 12px;border:1px solid #ccd;border-radius:12px;font-size:16px;background:#fff}
+#orderCount{font-weight:800}
+@media(min-width:900px){.chip{font-size:17px;padding:13px 19px;min-height:52px}.order-tools input[type=search],.order-tools input[type=date]{font-size:19px;min-height:60px;padding:14px 16px}}
 </style></head><body><main>
 <h1>📦 My Orders <span class="badge" id="orderBadge" hidden></span></h1>
 <p id="shopLine"><small>Loading…</small></p>
@@ -92,6 +103,12 @@ button,.navbtn,.addbtn,.uploadBtn{font-size:19px;line-height:1.3;padding:18px 26
 <div class="topbar">
 <button class="ghost" id="notifyBtn" type="button">🔔 Enable phone notifications</button>
 <button class="ghost" id="ordersRefresh" type="button">Refresh orders</button>
+</div>
+<div class="order-tools">
+<input id="orderSearch" type="search" placeholder="🔍 Search order ID, customer, mobile, product…" aria-label="Search orders">
+<div class="order-filter-row" id="orderDateBtns"><span class="flabel">Date:</span><button type="button" class="chip" data-range="today">Today</button><button type="button" class="chip" data-range="yesterday">Yesterday</button><button type="button" class="chip" data-range="7days">7 days</button><button type="button" class="chip" data-range="month">This month</button><button type="button" class="chip on" data-range="all">All</button><input id="orderDate" type="date" aria-label="Pick a date"></div>
+<div class="order-filter-row" id="orderStatusBtns"><span class="flabel">Status:</span><button type="button" class="chip on" data-status="all">All</button><button type="button" class="chip" data-status="new">New</button><button type="button" class="chip" data-status="seen">Seen</button><button type="button" class="chip" data-status="confirmed">Confirmed</button><button type="button" class="chip" data-status="cancelled">Cancelled</button><button type="button" class="chip" id="orderClear">Clear</button></div>
+<div id="orderCount"></div>
 </div>
 <div id="orders">Loading orders…</div>
 </section>
@@ -332,24 +349,50 @@ function bookDeliveryBtn(o,d){
   b.onclick=function(){bookDelivery(o)};
   d.appendChild(b);
 }
-async function loadOrders(){
-  var box=el('orders');if(!box||!token)return;
-  try{
-    var j=await api('/api/supplier/orders');
-    var badge=el('orderBadge');
-    if(j.setupPending||j.ordersAvailable===false){
-      badge.hidden=true;
-      box.textContent='Orders setup pending — order saving is not switched on yet. Customer orders still come by email for now.';
-      return;
-    }
-    var n=j.newCount||0;
-    badge.hidden=n===0;badge.textContent=n+' NEW';
-    if(lastNewCount!==null&&n>lastNewCount){notifyNewOrders(n);show('🔔 '+n+' new order(s)',1)}
-    if(n===0)document.title='PayLater SG — My Orders';
-    lastNewCount=n;
-    box.textContent='';
-    if(!j.orders.length){box.textContent='No orders yet. New orders will show here.';return}
-    j.orders.forEach(function(o){
+// Order search + date/status filters (2026-12-21, Jayson): filter the
+// already-loaded orders on this page; 30s polling re-renders with the
+// same filter kept. Dates use the phone/laptop local day (Singapore).
+var allOrders=[];
+var orderFilter={q:'',range:'all',date:'',status:'all'};
+function dayKey(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function orderInRange(o){
+  if(orderFilter.range==='all')return true;
+  var d=new Date(o.created_at);if(isNaN(d))return false;
+  var now=new Date();
+  var today=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  var day=new Date(d.getFullYear(),d.getMonth(),d.getDate());
+  if(orderFilter.range==='today')return day.getTime()===today.getTime();
+  if(orderFilter.range==='yesterday'){var y=new Date(today);y.setDate(y.getDate()-1);return day.getTime()===y.getTime()}
+  if(orderFilter.range==='7days'){var from=new Date(today);from.setDate(from.getDate()-6);return day>=from&&day<=today}
+  if(orderFilter.range==='month')return d.getFullYear()===now.getFullYear()&&d.getMonth()===now.getMonth();
+  if(orderFilter.range==='date')return !!orderFilter.date&&dayKey(d)===orderFilter.date;
+  return true;
+}
+function orderMatches(o){
+  if(orderFilter.status!=='all'&&(o.status||'')!==orderFilter.status)return false;
+  if(!orderInRange(o))return false;
+  var q=orderFilter.q.trim().toLowerCase();if(!q)return true;
+  var c=o.customer||{};
+  var items=(o.items||[]).map(function(it){return (it.name||'')+' '+(it.category||'')+' '+(it.brand||'')}).join(' ');
+  var hay=[o.orderId,o.status,o.paymentMethod,o.product,items,c.name,c.mobile,c.address,c.postal,c.unit,String(o.total||'')].join(' ').toLowerCase();
+  return q.split(/\s+/).every(function(w){return hay.indexOf(w)>=0});
+}
+function filteredOrders(){return allOrders.filter(orderMatches)}
+function syncOrderFilterUI(){
+  document.querySelectorAll('#orderDateBtns [data-range]').forEach(function(b){
+    b.classList.toggle('on',b.getAttribute('data-range')===orderFilter.range)});
+  document.querySelectorAll('#orderStatusBtns [data-status]').forEach(function(b){
+    b.classList.toggle('on',b.getAttribute('data-status')===orderFilter.status)});
+}
+function renderOrders(){
+  var box=el('orders');if(!box)return;
+  var list=filteredOrders();
+  var total=list.reduce(function(s,o){return s+Number(o.total||0)},0);
+  el('orderCount').textContent=allOrders.length?(list.length+' of '+allOrders.length+' order'+(allOrders.length===1?'':'s')+' · Total '+money(total)):'';
+  box.textContent='';
+  if(!allOrders.length){box.textContent='No orders yet. New orders will show here.';return}
+  if(!list.length){box.textContent='No orders match this search / date / status. Tap Clear to show all.';return}
+    list.forEach(function(o){
       var d=document.createElement('div');d.className='order'+(o.status==='new'?' new':'');
       var head=document.createElement('div');
       var st=document.createElement('span');st.className='status';
@@ -391,6 +434,24 @@ async function loadOrders(){
       deliveryFareBox(o,d,null);
       box.appendChild(d);
     });
+}
+async function loadOrders(){
+  var box=el('orders');if(!box||!token)return;
+  try{
+    var j=await api('/api/supplier/orders');
+    var badge=el('orderBadge');
+    if(j.setupPending||j.ordersAvailable===false){
+      badge.hidden=true;
+      el('orderCount').textContent='';box.textContent='Orders setup pending — order saving is not switched on yet. Customer orders still come by email for now.';
+      return;
+    }
+    var n=j.newCount||0;
+    badge.hidden=n===0;badge.textContent=n+' NEW';
+    if(lastNewCount!==null&&n>lastNewCount){notifyNewOrders(n);show('🔔 '+n+' new order(s)',1)}
+    if(n===0)document.title='PayLater SG — My Orders';
+    lastNewCount=n;
+    allOrders=j.orders||[];
+    renderOrders();
   }catch(e){if(token)box.textContent='Orders unavailable right now. Tap Refresh orders.'}
 }
 function startOrdersPolling(){
@@ -399,6 +460,27 @@ function startOrdersPolling(){
   ordersTimer=setInterval(function(){if(token&&!document.hidden)loadOrders()},30000);
 }
 el('ordersRefresh').onclick=function(){loadOrders()};
+el('orderSearch').addEventListener('input',function(){orderFilter.q=this.value;renderOrders()});
+el('orderDateBtns').addEventListener('click',function(e){
+  var b=e.target.closest('[data-range]');if(!b)return;
+  orderFilter.range=b.getAttribute('data-range');orderFilter.date='';el('orderDate').value='';
+  syncOrderFilterUI();renderOrders();
+});
+el('orderDate').addEventListener('change',function(){
+  if(this.value){orderFilter.range='date';orderFilter.date=this.value}
+  else{orderFilter.range='all';orderFilter.date=''}
+  syncOrderFilterUI();renderOrders();
+});
+el('orderStatusBtns').addEventListener('click',function(e){
+  var b=e.target.closest('[data-status]');if(!b)return;
+  orderFilter.status=b.getAttribute('data-status');
+  syncOrderFilterUI();renderOrders();
+});
+el('orderClear').onclick=function(){
+  orderFilter={q:'',range:'all',date:'',status:'all'};
+  el('orderSearch').value='';el('orderDate').value='';
+  syncOrderFilterUI();renderOrders();
+};
 el('notifyBtn').onclick=async function(){
   if(!window.Notification){show('This browser does not support notifications. Keep this page open — new orders show here with a red badge.');return}
   try{
