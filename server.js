@@ -764,7 +764,7 @@ async function handleSupplier(req, res, pathname, body) {
         let ordersReady = false;
         try { await sb(SUPPLIER_ORDERS + '?select=id&limit=1', 'GET'); ordersReady = true; }
         catch (e) { ordersReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -930,12 +930,21 @@ async function handleSupplier(req, res, pathname, body) {
       if (hasFare && finalStatus === 'cancelled') {
         throw new Error('Cancelled order cannot have a delivery fare.');
       }
+      // Auto fare lock (2026-12-21, Jayson): once SG Delivery reports the
+      // fare (Pay by Supplier), supplier cannot edit/delete it — book how
+      // much, pay how much. Manual fare stays editable until auto lands.
+      if (hasFare && row.data.deliveryFareSource === 'sg-delivery-auto'
+          && Math.round(deliveryFare * 100) !== Math.round(Number(row.data.deliveryFare || 0) * 100)) {
+        sendJson(res, 409, { error: 'Delivery fare is locked — it was recorded automatically from your SG Delivery booking and cannot be changed.' });
+        return;
+      }
       const data = Object.assign({}, row.data, { status: finalStatus, statusUpdatedAt: new Date().toISOString() });
       if (hasFare) {
         const gross = payoutBreakdown(row.data).supplierPayoutGross;
         data.supplierPayoutGross = gross;
         data.deliveryFare = deliveryFare;
         data.supplierPayout = Math.round((gross - deliveryFare) * 100) / 100;
+        if (row.data.deliveryFareSource !== 'sg-delivery-auto') data.deliveryFareSource = 'manual';
         data.deliveryFareUpdatedAt = new Date().toISOString();
       }
       const upd = await sb(SUPPLIER_ORDERS + '?id=eq.' + encodeURIComponent(orderMatch[1]), 'PATCH', { data });

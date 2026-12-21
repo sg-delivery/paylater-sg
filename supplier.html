@@ -201,6 +201,15 @@ function payoutLines(o){
 function deliveryFareBox(o,d,afterSave){
   if(o.status!=='confirmed')return;
   var wrap=document.createElement('div');
+  if(o.deliveryFareSource==='sg-delivery-auto'){
+    wrap.style.cssText='background:#f0fdf4;border:1px solid #86c79a;border-radius:12px;padding:10px;margin-top:10px';
+    var locked=document.createElement('div');locked.style.fontWeight='800';
+    locked.textContent='\ud83d\udd12 SG Delivery fare '+money(o.deliveryFare)+' \u2014 locked';
+    wrap.appendChild(locked);
+    var note=document.createElement('small');
+    note.textContent='Recorded automatically from your SG Delivery booking (Pay by Supplier) and deducted from your payout: 90% '+money(payoutGross(o))+' \u2212 fare '+money(o.deliveryFare)+' = payout '+money(o.supplierPayout)+'. This amount cannot be changed or deleted.';
+    wrap.appendChild(note);d.appendChild(wrap);return;
+  }
   wrap.style.cssText='background:#fff7ed;border:1px solid #f0c48a;border-radius:12px;padding:10px;margin-top:10px';
   var lab=document.createElement('div');
   lab.textContent='\ud83d\ude9a SG Delivery fare (S$) \u2014 deducted from your payout';
