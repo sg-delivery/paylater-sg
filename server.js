@@ -260,7 +260,7 @@ function isMissingTable(e) {
 }
 function isMissingColumn(e) {
   return e && (e.code === 'PGRST204' || e.code === '42703' ||
-    /image_urls.*(column|schema cache)|column .*image_urls.*does not exist/i.test(e.message || ''));
+    /(image_urls|bank_name|bank_account_holder|bank_account_number).*(column|schema cache)|column .*(image_urls|bank_name|bank_account_holder|bank_account_number).*does not exist/i.test(e.message || ''));
 }
 // Before Jayson runs the image_urls column SQL, save main photo only
 // (image_url) instead of failing; extra photos start saving after SQL.
@@ -332,11 +332,41 @@ function supplierAddressOf(row) {
   const r=row||{};
   return { address: r.address||'', postal: r.postal||'', unit: r.unit||'' };
 }
+// Supplier wallet bank account (2026-12-21, Jayson): bank name / account
+// holder / account number saved on the supplier profile (columns added
+// by SQL Jayson runs himself). The full account number is NEVER sent
+// back to the browser — only a masked ****1234 display.
+function maskBankAccount(v) {
+  const a = String(v || '').replace(/[\s-]/g, '');
+  if (!a) return '';
+  return '****' + a.slice(-4);
+}
+function supplierBankOf(row) {
+  const r = row || {};
+  return {
+    bankName: r.bank_name || r.bankName || '',
+    bankAccountHolder: r.bank_account_holder || r.bankAccountHolder || '',
+    bankAccountMasked: maskBankAccount(r.bank_account_number || r.bankAccountNumber || ''),
+  };
+}
+function validateSupplierBank(body) {
+  const bankName = cleanText(body && body.bankName, 80);
+  const holder = cleanText(body && body.bankAccountHolder, 100);
+  const account = cleanText(body && body.bankAccountNumber, 60).replace(/[\s-]/g, '').toUpperCase();
+  if (bankName.length < 2) throw new Error('Bank name is required.');
+  if (holder.length < 2) throw new Error('Bank account holder name is required.');
+  if (!/^[A-Z0-9]{6,34}$/.test(account)) throw new Error('Bank account number must be 6 to 34 letters/numbers.');
+  return { bank_name: bankName, bank_account_holder: holder, bank_account_number: account };
+}
 function publicSupplier(row) {
   const a=supplierAddressOf(row);
+  const b=supplierBankOf(row);
   return { id: row.id, email: row.email, shopName: row.shop_name||row.shopName||'',
     address:a.address, postal:a.postal, unit:a.unit,
-    addressComplete: !!(a.address && /^\d{6}$/.test(a.postal)) };
+    addressComplete: !!(a.address && /^\d{6}$/.test(a.postal)),
+    bankName:b.bankName, bankAccountHolder:b.bankAccountHolder,
+    bankAccountMasked:b.bankAccountMasked,
+    bankComplete: !!(b.bankName && b.bankAccountHolder && b.bankAccountMasked) };
 }
 function validateSupplierAddress(body) {
   const address=cleanText(body&&body.address,300);
@@ -672,6 +702,126 @@ function publicSupplierOrder(r) {
 }
 
 
+// --- Supplier wallet / history / bank cash-out (2026-12-21, Jayson) ---
+// Wallet balance = confirmed payout owed (90% - delivery fare, liquor
+// enquiries count only once confirmed, checkout orders as before)
+// MINUS cash-out requests (pending/approved/paid reserve the money so
+// it cannot be requested twice; rejected/cancelled do not deduct).
+// Cash-out requests are records in paylater_supplier_orders
+// (type 'supplier_cashout', status 'pending') — no new table, no auto
+// transfer: company pays manually to the saved bank account, then an
+// admin step (not built yet) marks it paid. History is derived from
+// the same records, so it can never disagree with the balance:
+//   order_payout +sale price, commission -10%, delivery_fare -fare,
+//   cashout -amount. The four sum exactly to the wallet balance.
+function cashoutId() {
+  const d = new Date();
+  const ymd = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  return 'CO-' + ymd + '-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+}
+function isCashout(d) { return d && d.type === 'supplier_cashout'; }
+function cashoutDeducts(d) {
+  return ['pending', 'approved', 'paid'].includes(String((d && d.status) || 'pending'));
+}
+function publicCashout(r) {
+  const d = (r && r.data) || {};
+  return {
+    id: r.id, cashoutId: d.cashoutId || '', amount: Number(d.amount || 0),
+    status: d.status || 'pending', created_at: r.created_at,
+    bankName: d.bankName || '', bankAccountHolder: d.bankAccountHolder || '',
+    bankAccountMasked: d.bankAccountMasked || '',
+  };
+}
+function computeWallet(orows) {
+  let salesCents = 0, commissionCents = 0, payoutCents = 0, payoutGrossCents = 0,
+      deliveryFareCents = 0, countedOrders = 0, newOrderCount = 0,
+      cashoutCents = 0, pendingCashoutCents = 0;
+  const history = [], cashouts = [], orders = [];
+  for (const r of (orows || [])) {
+    const d = r.data || {};
+    if (isCashout(d)) {
+      const c = publicCashout(r);
+      cashouts.push(c);
+      if (cashoutDeducts(d)) {
+        cashoutCents += Math.round(c.amount * 100);
+        if (c.status === 'pending') pendingCashoutCents += Math.round(c.amount * 100);
+        history.push({ type: 'cashout', label: 'Cash out request ' + c.cashoutId,
+          detail: 'To ' + (c.bankName || 'bank') + ' ' + (c.bankAccountMasked || '') + ' · ' + c.status + ' — manual bank transfer, no auto transfer',
+          amount: -c.amount, status: c.status, created_at: r.created_at });
+      }
+      continue;
+    }
+    if ((d.status || 'new') === 'new') newOrderCount += 1;
+    const countsAsSale = d.type !== 'liquor_enquiry' || d.status === 'confirmed';
+    const pay = payoutBreakdown(d);
+    if (countsAsSale) {
+      countedOrders += 1;
+      const priceCents = Math.round(Number(d.price || d.total || 0) * 100);
+      const commCents = Math.round(Number(d.commissionAmount || 0) * 100);
+      salesCents += priceCents;
+      commissionCents += commCents;
+      payoutGrossCents += Math.round(pay.supplierPayoutGross * 100);
+      deliveryFareCents += Math.round(pay.deliveryFare * 100);
+      payoutCents += Math.round(pay.supplierPayout * 100);
+      const ref = d.orderId || d.product || 'Order';
+      history.push({ type: 'order_payout', label: 'Order payout ' + ref,
+        detail: (d.product || '') + ' · sale ' + 'S$' + (priceCents / 100).toFixed(2) +
+          ' · you receive (90%) S$' + pay.supplierPayoutGross.toFixed(2),
+        amount: priceCents / 100, orderId: d.orderId || '', created_at: r.created_at });
+      if (commCents) history.push({ type: 'commission', label: 'Company commission (10%) ' + ref,
+        detail: 'Deducted from sale price before your 90% payout',
+        amount: -commCents / 100, orderId: d.orderId || '', created_at: r.created_at });
+      if (pay.deliveryFare > 0) history.push({ type: 'delivery_fare', label: 'SG Delivery fare ' + ref,
+        detail: d.deliveryFareSource === 'sg-delivery-auto'
+          ? 'Pay by Supplier — auto-deducted from your payout (locked)'
+          : 'Deducted from your payout',
+        amount: -pay.deliveryFare, orderId: d.orderId || '',
+        created_at: d.deliveryFareUpdatedAt || r.created_at });
+    }
+    orders.push({
+      orderId: d.orderId || '', product: d.product || '', price: Number(d.price || d.total || 0),
+      commissionAmount: Number(d.commissionAmount || 0),
+      deliveryFare: pay.deliveryFare, supplierPayoutGross: pay.supplierPayoutGross,
+      supplierPayout: pay.supplierPayout,
+      status: d.status || '', payoutStatus: d.payoutStatus || 'Pending manual payout',
+      created_at: r.created_at,
+    });
+  }
+  history.sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)));
+  return {
+    countedOrders, newOrderCount, orders, cashouts, history,
+    totalSales: salesCents / 100,
+    totalCommission: commissionCents / 100,
+    totalPayoutGross: payoutGrossCents / 100,
+    totalDeliveryFare: deliveryFareCents / 100,
+    totalPayoutOwed: payoutCents / 100,
+    totalCashouts: cashoutCents / 100,
+    pendingCashouts: pendingCashoutCents / 100,
+    walletBalance: (payoutCents - cashoutCents) / 100,
+  };
+}
+async function supplierWalletRows(supplierId) {
+  return sb(SUPPLIER_ORDERS + '?select=id,data,created_at&data->>supplierId=eq.' +
+    encodeURIComponent(supplierId) + '&order=created_at.desc&limit=500', 'GET');
+}
+function walletPayload(w, profile, ordersAvailable) {
+  return {
+    ordersAvailable, setupPending: !ordersAvailable,
+    walletBalance: w.walletBalance,
+    totalPayoutOwed: w.totalPayoutOwed,
+    totalPayoutGross: w.totalPayoutGross,
+    totalCommission: w.totalCommission,
+    totalDeliveryFare: w.totalDeliveryFare,
+    totalCashouts: w.totalCashouts,
+    pendingCashouts: w.pendingCashouts,
+    bank: profile ? { bankName: profile.bankName, bankAccountHolder: profile.bankAccountHolder,
+      bankAccountMasked: profile.bankAccountMasked, bankComplete: profile.bankComplete } : null,
+    cashouts: w.cashouts,
+    history: w.history.slice(0, 100),
+    note: 'Cash out is a request only — company transfers manually to your bank account. No auto transfer.',
+  };
+}
+
 // --- Pay by Supplier (2026-12-21, Jayson): supplier taps Book delivery,
 // this server mints a ONE-TIME token for that confirmed order (supplier
 // login required; only its SHA-256 hash is stored, 2h expiry). The token
@@ -764,7 +914,10 @@ async function handleSupplier(req, res, pathname, body) {
         let ordersReady = false;
         try { await sb(SUPPLIER_ORDERS + '?select=id&limit=1', 'GET'); ordersReady = true; }
         catch (e) { ordersReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true });
+        let walletReady = false;
+        try { await sb(SUPPLIERS + '?select=bank_name,bank_account_holder,bank_account_number&limit=1', 'GET'); walletReady = ordersReady; }
+        catch (e) { walletReady = false; }
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -800,62 +953,112 @@ async function handleSupplier(req, res, pathname, body) {
       sendJson(res, 200, { supplier: publicSupplier(sup||{id:auth.sub,email:auth.email,shop_name:auth.shopName,address:auth.address,postal:auth.postal,unit:auth.unit}) }); return;
     }
     if (pathname === '/api/supplier/me' && (req.method === 'PATCH' || req.method === 'POST')) {
-      const addr=validateSupplierAddress(body);
-      const upd=await sb(SUPPLIERS+'?id=eq.'+encodeURIComponent(auth.sub),'PATCH',addr);
+      // Address and/or bank account, own profile only. Bank fields are
+      // all-or-nothing; full account number stored server-side only,
+      // response carries the masked display (publicSupplier).
+      const hasAddr = !!(body && (body.address != null || body.postal != null || body.unit != null));
+      const hasBank = !!(body && (body.bankName != null || body.bankAccountHolder != null || body.bankAccountNumber != null));
+      if (!hasAddr && !hasBank) throw new Error('Nothing to update.');
+      const patch = {};
+      if (hasAddr) Object.assign(patch, validateSupplierAddress(body));
+      if (hasBank) Object.assign(patch, validateSupplierBank(body));
+      let upd;
+      try { upd = await sb(SUPPLIERS+'?id=eq.'+encodeURIComponent(auth.sub),'PATCH',patch); }
+      catch (e) {
+        if (hasBank && (isMissingColumn(e) || /bank_(name|account)/.test(e.message || ''))) {
+          sendJson(res, 503, { error: 'Bank account setup pending. Please try again later.', setupPending: true }); return;
+        }
+        throw e;
+      }
       if(!upd||!upd[0]){sendJson(res,404,{error:'Supplier not found.'});return;}
       sendJson(res,200,{supplier:publicSupplier(upd[0])}); return;
     }
+    if (pathname === '/api/supplier/wallet' && req.method === 'GET') {
+      let profile = null;
+      try { const srows = await sb(SUPPLIERS+'?select=*&id=eq.'+encodeURIComponent(auth.sub),'GET');
+        if (srows && srows[0]) profile = publicSupplier(srows[0]); } catch (e) {}
+      let orows = [], ordersAvailable = true;
+      try { orows = await supplierWalletRows(auth.sub); }
+      catch (e) { if (isMissingTable(e)) { ordersAvailable = false; orows = []; } else throw e; }
+      sendJson(res, 200, walletPayload(computeWallet(orows), profile, ordersAvailable));
+      return;
+    }
+    if (pathname === '/api/supplier/cashout' && req.method === 'POST') {
+      // Cash-out REQUEST only (Jayson): amount must be <= wallet
+      // balance, bank account must be saved first, status pending.
+      // No auto transfer — company pays manually, admin mark-paid
+      // step is not built yet. Pending amount reserves the balance.
+      if (!rateLimit('cashout:' + auth.sub, 10, 3600 * 1000)) {
+        sendJson(res, 429, { error: 'Too many cash out requests. Try again later.' }); return;
+      }
+      const rawAmt = body && body.amount;
+      if (typeof rawAmt === 'boolean' || rawAmt === null || rawAmt === '' || Array.isArray(rawAmt)) {
+        throw new Error('Cash out amount is required.');
+      }
+      const amount = Math.round(Number(rawAmt) * 100) / 100;
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) {
+        throw new Error('Cash out amount must be more than S$0.');
+      }
+      const srows = await sb(SUPPLIERS+'?select=*&id=eq.'+encodeURIComponent(auth.sub),'GET');
+      const sup = srows && srows[0];
+      if (!sup) { sendJson(res, 404, { error: 'Supplier not found.' }); return; }
+      const profile = publicSupplier(sup);
+      if (!profile.bankComplete) {
+        sendJson(res, 400, { error: 'Save your bank account first, then request cash out.', bankRequired: true }); return;
+      }
+      let orows;
+      try { orows = await supplierWalletRows(auth.sub); }
+      catch (e) {
+        if (isMissingTable(e)) { sendJson(res, 503, { error: 'Wallet setup pending. Please try again later.', setupPending: true }); return; }
+        throw e;
+      }
+      const w = computeWallet(orows);
+      if (Math.round(amount * 100) > Math.round(w.walletBalance * 100)) {
+        sendJson(res, 400, { error: 'Amount is more than your wallet balance S$' + w.walletBalance.toFixed(2) + '.', walletBalance: w.walletBalance }); return;
+      }
+      const now = new Date().toISOString();
+      const record = { data: {
+        type: 'supplier_cashout', status: 'pending', cashoutId: cashoutId(),
+        supplierId: auth.sub, supplierName: profile.shopName,
+        amount, bankName: profile.bankName,
+        bankAccountHolder: profile.bankAccountHolder,
+        bankAccountMasked: profile.bankAccountMasked,
+        createdAt: now,
+      } };
+      const created = await sb(SUPPLIER_ORDERS, 'POST', record);
+      const all = computeWallet([created[0]].concat(orows || []));
+      sendJson(res, 200, Object.assign({ ok: true, cashout: publicCashout(created[0]) },
+        walletPayload(all, profile, true)));
+      return;
+    }
     if (pathname === '/api/supplier/summary' && req.method === 'GET') {
-      // Supplier totals: products, orders, commission, payout owed.
-      // Orders live in paylater_supplier_orders (jsonb data); if that
-      // table is not created yet, totals degrade to products only.
+      // Supplier totals + wallet: products, orders, commission, payout
+      // owed, cash-outs, wallet balance. Cash-out records never count
+      // as orders/sales. Missing orders table degrades gracefully.
       const prows = await sb(SUPPLIER_ITEMS + '?select=id,price&supplier_id=eq.' + encodeURIComponent(auth.sub), 'GET');
       let ordersAvailable = true;
       let orows = [];
-      try {
-        orows = await sb('paylater_supplier_orders?select=id,data,created_at&data->>supplierId=eq.' +
-          encodeURIComponent(auth.sub) + '&order=created_at.desc&limit=500', 'GET');
-      } catch (e) {
+      try { orows = await supplierWalletRows(auth.sub); }
+      catch (e) {
         if (isMissingTable(e)) { ordersAvailable = false; orows = []; } else throw e;
       }
-      let salesCents = 0, commissionCents = 0, payoutCents = 0, payoutGrossCents = 0, deliveryFareCents = 0, countedOrders = 0, newOrderCount = 0;
-      const orders = (orows || []).map((r) => {
-        const d = r.data || {};
-        if ((d.status || 'new') === 'new') newOrderCount += 1;
-        // Liquor enquiry is not a sale yet: only count money totals
-        // once the supplier confirms it. Checkout orders count as before.
-        const countsAsSale = d.type !== 'liquor_enquiry' || d.status === 'confirmed';
-        const pay = payoutBreakdown(d);
-        if (countsAsSale) {
-          countedOrders += 1;
-          salesCents += Math.round(Number(d.price || 0) * 100);
-          commissionCents += Math.round(Number(d.commissionAmount || 0) * 100);
-          payoutGrossCents += Math.round(pay.supplierPayoutGross * 100);
-          deliveryFareCents += Math.round(pay.deliveryFare * 100);
-          payoutCents += Math.round(pay.supplierPayout * 100);
-        }
-        return {
-          orderId: d.orderId || '', product: d.product || '', price: Number(d.price || 0),
-          commissionAmount: Number(d.commissionAmount || 0),
-          deliveryFare: pay.deliveryFare, supplierPayoutGross: pay.supplierPayoutGross,
-          supplierPayout: pay.supplierPayout,
-          status: d.status || '', payoutStatus: d.payoutStatus || 'Pending manual payout',
-          created_at: r.created_at,
-        };
-      });
+      const w = computeWallet(orows);
       sendJson(res, 200, {
         commissionRate: COMMISSION_RATE,
         productCount: (prows || []).length,
         ordersAvailable,
-        orderCount: countedOrders,
-        totalOrderCount: orders.length,
-        newOrderCount,
-        totalSales: salesCents / 100,
-        totalCommission: commissionCents / 100,
-        totalPayoutGross: payoutGrossCents / 100,
-        totalDeliveryFare: deliveryFareCents / 100,
-        totalPayoutOwed: payoutCents / 100,
-        orders: orders.slice(0, 20),
+        orderCount: w.countedOrders,
+        totalOrderCount: w.orders.length,
+        newOrderCount: w.newOrderCount,
+        totalSales: w.totalSales,
+        totalCommission: w.totalCommission,
+        totalPayoutGross: w.totalPayoutGross,
+        totalDeliveryFare: w.totalDeliveryFare,
+        totalPayoutOwed: w.totalPayoutOwed,
+        totalCashouts: w.totalCashouts,
+        pendingCashouts: w.pendingCashouts,
+        walletBalance: w.walletBalance,
+        orders: w.orders.slice(0, 20),
       });
       return;
     }
@@ -868,7 +1071,7 @@ async function handleSupplier(req, res, pathname, body) {
           encodeURIComponent(auth.sub) + '&order=created_at.desc&limit=100', 'GET');
         let profile=null;
         try { const srows=await sb(SUPPLIERS+'?select=*&id=eq.'+encodeURIComponent(auth.sub),'GET'); if(srows&&srows[0]) profile=publicSupplier(srows[0]); } catch(e) {}
-        const orders = (orows || []).map((r)=>{ const o=publicSupplierOrder(r); if(profile) o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit}; return o; });
+        const orders = (orows || []).filter((r)=>!isCashout(r.data)).map((r)=>{ const o=publicSupplierOrder(r); if(profile) o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit}; return o; });
         sendJson(res, 200, {
           supplier: profile,
           ordersAvailable: true, setupPending: false,

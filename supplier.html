@@ -55,6 +55,7 @@ small{color:#567}a{color:#075}
 <button id="saveAddress" type="button">Save address</button>
 </div>
 <a href="/orders.html" style="display:block;text-align:center;background:#c0392b;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">📦 My Orders <span class="badge" id="orderBadgeTop" hidden style="background:#fff;color:#c0392b"></span></a>
+<a href="#walletBox" style="display:block;text-align:center;background:#0a7a42;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">👛 My Wallet · History · Cash Out</a>
 <button class="ghost" id="logout">Log out</button>
 <h3 id="formTitle">Add product</h3>
 <label>Product name *<input id="pName" maxlength="120"></label>
@@ -84,6 +85,22 @@ small{color:#567}a{color:#075}
 <button class="ghost" id="notifyBtn" type="button">🔔 Enable phone notifications</button>
 <button class="ghost" id="ordersRefresh" type="button">Refresh orders</button>
 <div id="orders">Loading orders…</div>
+<h3 id="walletBox">👛 My Wallet</h3>
+<div id="wallet" style="background:#e6f6ec;border-radius:12px;padding:14px;margin:10px 0">Loading wallet…</div>
+<h3>🏦 Bank account for cash out</h3>
+<p><small>Company transfers your cash out to this bank account manually — no auto transfer. Your full account number is never shown on this page, only the last 4 digits.</small></p>
+<div id="bankCurrent"></div>
+<label>Bank name *<input id="bankName" placeholder="DBS / OCBC / UOB / POSB…" autocomplete="off"></label>
+<label>Account holder name *<input id="bankHolder" placeholder="Name on bank account" autocomplete="off"></label>
+<label>Account number *<input id="bankAccount" inputmode="numeric" placeholder="Bank account number" autocomplete="off"></label>
+<button id="saveBank" type="button">Save bank account</button>
+<h3>💵 Cash out</h3>
+<label>Amount S$<input id="cashoutAmount" type="number" min="0" step="0.01" placeholder="0.00"></label>
+<button id="cashoutBtn" type="button">Request cash out</button>
+<p><small>Request only — status stays <b>Pending</b> until company transfers to your bank. Pending amount is reserved from your wallet balance.</small></p>
+<div id="cashouts"></div>
+<h3>🧾 Wallet history</h3>
+<div id="walletHistory">Loading…</div>
 <h3>My totals</h3><div id="totals">Loading…</div>
 <h3>My products</h3><div id="list"></div>
 </section>
@@ -161,7 +178,13 @@ function supplierAddrText(sup){return sup&&sup.address?sup.address+(sup.unit?', 
 function renderProfile(sup){currentSupplier=sup;el('welcome').textContent=sup.shopName;
   el('profileBox').textContent=sup.addressComplete?('📍 Supplier address: '+supplierAddrText(sup)):('📍 Supplier address not complete yet — please add below.');
   el('addressPrompt').hidden=!!sup.addressComplete;
-  el('profAddress').value=sup.address||'';el('profPostal').value=sup.postal||'';el('profUnit').value=sup.unit||'';}
+  el('profAddress').value=sup.address||'';el('profPostal').value=sup.postal||'';el('profUnit').value=sup.unit||'';
+  renderBank(sup);}
+function renderBank(sup){
+  el('bankCurrent').textContent=sup&&sup.bankComplete
+    ?('🏦 Saved bank: '+sup.bankName+' · '+sup.bankAccountHolder+' · '+sup.bankAccountMasked)
+    :'🏦 No bank account saved yet — save below before cash out.';
+  if(sup){el('bankName').value=sup.bankName||'';el('bankHolder').value=sup.bankAccountHolder||'';}}
 el('saveAddress').onclick=async function(){try{var j=await api('/api/supplier/me','PATCH',{address:el('profAddress').value,postal:el('profPostal').value,unit:el('profUnit').value});renderProfile(j.supplier);show('Supplier address saved ✅',1);loadOrders()}catch(e){show(e.message)}};
 function enter(sup){el('authCard').hidden=true;el('portal').hidden=false;renderProfile(sup);load()}
 var lastNewCount=null, ordersTimer=null;
@@ -398,7 +421,7 @@ async function loadOrders(){
       function statusBtn(label,status,ghost){
         var b=document.createElement('button');if(ghost)b.className='ghost';b.type='button';b.textContent=label;
         b.onclick=async function(){b.disabled=true;
-          try{await api('/api/supplier/orders/'+o.id,'PATCH',{status:status});show('Order '+status,1);loadOrders();loadTotals()}
+          try{await api('/api/supplier/orders/'+o.id,'PATCH',{status:status});show('Order '+status,1);loadOrders();loadTotals();loadWallet()}
           catch(e){show(e.message);b.disabled=false}};
         d.appendChild(b);
       }
@@ -426,6 +449,51 @@ el('notifyBtn').onclick=async function(){
     else show('Notifications not allowed. New orders still show here with a red badge while this page is open.');
   }catch(e){show('Cannot turn on notifications here. New orders still show with a red badge.')}
 };
+var walletBalanceNow=0;
+function renderWallet(j){
+  walletBalanceNow=Number(j.walletBalance||0);
+  var box=el('wallet');box.textContent='';
+  var big=document.createElement('div');
+  big.style.cssText='font-size:30px;font-weight:900';
+  big.textContent='Wallet balance '+money(j.walletBalance);
+  box.appendChild(big);
+  ['Payout owed (90% \u2212 delivery fare): '+money(j.totalPayoutOwed),
+   'Less cash out requests: \u2212'+money(j.totalCashouts||0)+(j.pendingCashouts?' (pending '+money(j.pendingCashouts)+')':''),
+   j.note||'Cash out is a request only — manual bank transfer, no auto transfer.']
+   .forEach(function(t){var d=document.createElement('div');d.textContent=t;box.appendChild(d)});
+  if(j.bank)renderBank({bankName:j.bank.bankName,bankAccountHolder:j.bank.bankAccountHolder,bankAccountMasked:j.bank.bankAccountMasked,bankComplete:j.bank.bankComplete});
+  var co=el('cashouts');co.textContent='';
+  (j.cashouts||[]).forEach(function(c){var d=document.createElement('div');d.className='order';
+    d.textContent='💵 '+c.cashoutId+' · '+money(c.amount)+' · '+(c.status||'pending').toUpperCase()+' · '+orderWhen(c.created_at)+' · '+(c.bankName||'')+' '+(c.bankAccountMasked||'');
+    co.appendChild(d)});
+  var h=el('walletHistory');h.textContent='';
+  if(!(j.history||[]).length)h.textContent='No wallet transactions yet.';
+  (j.history||[]).forEach(function(t){var d=document.createElement('div');d.className='order';
+    var amt=Number(t.amount||0);
+    var head=document.createElement('b');
+    head.textContent=(amt<0?'\u2212':'+')+money(Math.abs(amt))+' · '+t.label;
+    d.appendChild(head);d.appendChild(document.createElement('br'));
+    var sm=document.createElement('small');sm.textContent=(t.detail||'')+' · '+orderWhen(t.created_at);
+    d.appendChild(sm);h.appendChild(d)});
+}
+async function loadWallet(){
+  try{renderWallet(await api('/api/supplier/wallet'))}
+  catch(e){el('wallet').textContent='Wallet unavailable right now.';el('walletHistory').textContent=''}
+}
+el('saveBank').onclick=async function(){
+  try{var j=await api('/api/supplier/me','PATCH',{bankName:el('bankName').value,bankAccountHolder:el('bankHolder').value,bankAccountNumber:el('bankAccount').value});
+    el('bankAccount').value='';renderProfile(j.supplier);show('Bank account saved ✅ '+j.supplier.bankAccountMasked,1);loadWallet()}
+  catch(e){show(e.message)}};
+el('cashoutBtn').onclick=async function(){
+  var amt=Number(el('cashoutAmount').value);
+  if(!amt||amt<=0){show('Type cash out amount first.');return}
+  if(amt>walletBalanceNow){show('Amount is more than wallet balance '+money(walletBalanceNow));return}
+  if(!confirm('Request cash out '+money(amt)+' to your saved bank account?'))return;
+  el('cashoutBtn').disabled=true;
+  try{var j=await api('/api/supplier/cashout','POST',{amount:amt});
+    el('cashoutAmount').value='';renderWallet(j);loadTotals();
+    show('Cash out request '+j.cashout.cashoutId+' sent ✅ Status Pending — company transfers manually to your bank.',1)}
+  catch(e){show(e.message)}finally{el('cashoutBtn').disabled=false}};
 async function loadTotals(){
   var box=el('totals');
   try{var j=await api('/api/supplier/summary');box.textContent='';
@@ -435,7 +503,9 @@ async function loadTotals(){
       'You receive (90%): '+money(j.totalPayoutGross!=null?j.totalPayoutGross:j.totalPayoutOwed),
       'Less SG Delivery fare: \u2212'+money(j.totalDeliveryFare||0),
       'Payout owed to you: '+money(j.totalPayoutOwed),
-      'Payout is manual for now — company pays you separately, no auto transfer yet.'];
+      'Less cash out requests: \u2212'+money(j.totalCashouts||0),
+      'Wallet balance: '+money(j.walletBalance!=null?j.walletBalance:j.totalPayoutOwed),
+      'Payout is manual for now — request cash out above, company transfers to your bank, no auto transfer yet.'];
     lines.forEach(function(t){var d=document.createElement('div');d.textContent=t;box.appendChild(d)});
     (j.orders||[]).forEach(function(o){var d=document.createElement('div');var sm=document.createElement('small');
       sm.textContent=(o.orderId||'')+' '+o.product+' · '+money(o.price)+' · commission '+money(o.commissionAmount)+' · 90% '+money(o.supplierPayoutGross!=null?o.supplierPayoutGross:o.supplierPayout)+' \u2212 delivery fare '+money(o.deliveryFare||0)+' = payout '+money(o.supplierPayout)+' · '+(o.status||'');
@@ -444,7 +514,7 @@ async function loadTotals(){
 }
 async function load(){
   startOrdersPolling();
-  loadTotals();
+  loadTotals();loadWallet();
   var j=await api('/api/supplier/products');var list=el('list');list.textContent='';
   if(!j.products.length){list.textContent='No products yet.';return}
   j.products.forEach(function(p){
