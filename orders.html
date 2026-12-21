@@ -19,6 +19,7 @@ small{color:#567}a{color:#075}
 </style></head><body><main>
 <h1>📦 My Orders <span class="badge" id="orderBadge" hidden></span></h1>
 <p id="shopLine"><small>Loading…</small></p>
+<div id="addressPrompt" hidden style="background:#fff3cd;border:2px solid #e0a800;border-radius:12px;padding:14px;margin:10px 0"><b>⚠️ Complete your supplier address</b><br><small>Needed so Book delivery auto-fills pickup address.</small><br><a href="/supplier.html" style="font-weight:900">Add address in Supplier Portal →</a></div>
 <p><a href="/supplier.html">← Back to Supplier Portal</a> · <a href="/">Shop</a></p>
 <div id="msg" class="msg"></div>
 <section class="card">
@@ -126,6 +127,7 @@ function printOrder(o){
     +'.sign{display:flex;gap:40px;margin-top:44px}.sign div{flex:1}.line{border-bottom:1px solid #111;height:34px}'
     +'@media print{button{display:none}}</style></head><body>'
     +'<div class="shop">'+escHtml(o.supplierName||'PayLater SG supplier')+'</div>'
+    +(o.supplierAddress&&o.supplierAddress.address?'<p class="muted">'+escHtml(o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''))+'</p>':'')
     +'<h1>Delivery Note / Invoice</h1>'
     +'<p class="muted">Order: <b>'+escHtml(o.orderId||'')+'</b> · '+escHtml(orderWhen(o.created_at))
     +' · Status: '+escHtml(String(o.status||'').toUpperCase())+'</p>'
@@ -161,6 +163,7 @@ function deliveryText(o){
   var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'');
   return 'SG Delivery booking — PayLater order '+(o.orderId||'')+'\n'
     +'Item: '+items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':'')+'\n'
+    +'Pickup (supplier): '+((o.supplierAddress&&o.supplierAddress.address)?o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''):'complete supplier address in Supplier Portal')+'\n'
     +'Recipient: '+(c.name||'')+'\n'
     +'Recipient mobile: '+(c.mobile||'')+'\n'
     +'Drop-off address: '+addr+'\n'
@@ -176,6 +179,8 @@ function bookingUrl(o,deliveryToken){
     dropoff:addr,
     dropoffUnit:c.unit||'',
     senderName:o.supplierName||'',
+    pickup:(o.supplierAddress&&o.supplierAddress.address?o.supplierAddress.address+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''):''),
+    pickupUnit:(o.supplierAddress&&o.supplierAddress.unit)||'',
     recipientName:c.name||'',
     recipientPhone:c.mobile||'',
     item:items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':''),
@@ -201,7 +206,7 @@ async function bookDelivery(o){
     try{var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
       document.body.appendChild(ta);ta.select();copied=document.execCommand('copy');document.body.removeChild(ta)}catch(e2){}
   }
-  if(copied)show('✅ SG Delivery opened — recipient, address and item filled in. Choose Pay by Supplier: the delivery fare auto-deducts from your PayLater payout. Just add your pickup address.',1);
+  if(copied)show('✅ SG Delivery opened — recipient, address and item filled in. Choose Pay by Supplier: the delivery fare auto-deducts from your PayLater payout. Pickup address is filled from your supplier address — check it before booking.',1);
   else show('SG Delivery opened. Copy these details into the booking: '+text);
   if(!w)show('✅ Delivery details copied. Open SG Delivery: '+url,1);
 }
@@ -248,6 +253,7 @@ async function loadOrders(){
       lines.push('Payment: '+payLabel(o)+' — '+payInstruction(o));
       payoutLines(o).forEach(function(t){lines.push(t)});
       var c=o.customer||{};
+      if(o.supplierAddress&&o.supplierAddress.address)lines.push('Pickup (supplier): '+o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''));
       if(c.name)lines.push('Customer: '+c.name);
       if(c.address)lines.push('Deliver to: '+c.address+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':''));
       if(o.ageConfirmed)lines.push('🔞 Customer confirmed 18+ — check age on delivery.');
@@ -293,7 +299,7 @@ el('notifyBtn').onclick=async function(){
   if(!token){location.href='/supplier.html';return}
   try{
     var me=await api('/api/supplier/me');
-    el('shopLine').textContent=me.supplier.shopName+' — orders for your shop only.';
+    var sup=me.supplier;el('shopLine').textContent=sup.shopName+(sup.address?' · 📍 '+sup.address+(sup.unit?', '+sup.unit:'')+(sup.postal?' S('+sup.postal+')':''):'')+' — orders for your shop only.';el('addressPrompt').hidden=!!sup.addressComplete;
     startOrdersPolling();
   }catch(e){/* api() redirects to supplier login on 401 */}
 })();

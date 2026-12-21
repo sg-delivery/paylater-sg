@@ -328,9 +328,28 @@ function sessionSecret() {
   // Derived server-side only; the database key itself is never exposed.
   return crypto.createHash('sha256').update('paylater-supplier-session:' + key).digest('hex');
 }
+function supplierAddressOf(row) {
+  const r=row||{};
+  return { address: r.address||'', postal: r.postal||'', unit: r.unit||'' };
+}
+function publicSupplier(row) {
+  const a=supplierAddressOf(row);
+  return { id: row.id, email: row.email, shopName: row.shop_name||row.shopName||'',
+    address:a.address, postal:a.postal, unit:a.unit,
+    addressComplete: !!(a.address && /^\d{6}$/.test(a.postal)) };
+}
+function validateSupplierAddress(body) {
+  const address=cleanText(body&&body.address,300);
+  const postal=cleanText(body&&body.postal,10).replace(/\s/g,'');
+  const unit=cleanText(body&&body.unit,40);
+  if(address.length<5) throw new Error('Supplier address is required.');
+  if(!/^\d{6}$/.test(postal)) throw new Error('Postal code must be 6 digits.');
+  return { address, postal, unit };
+}
 function makeToken(supplier) {
   const payload = Buffer.from(JSON.stringify({
     sub: supplier.id, email: supplier.email, shopName: supplier.shop_name,
+    address: supplier.address||'', postal: supplier.postal||'', unit: supplier.unit||'',
     exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600,
   })).toString('base64url');
   const sig = crypto.createHmac('sha256', sessionSecret()).update(payload).digest('base64url');
@@ -632,6 +651,7 @@ function publicSupplierOrder(r) {
     qty: Number(d.qty || d.bottles || 0), bottles: Number(d.bottles || d.qty || 0),
     price: Number(d.price || d.total || 0), total: Number(d.total || d.price || 0),
     supplierName: d.supplierName || '',
+    supplierAddress: d.supplierAddress || null,
     mode: d.mode || '', weeks: d.weeks || null,
     paymentMethod: d.paymentMethod || '', paymentNote: d.paymentNote || '',
     weeklyAmount: d.weeklyAmount == null ? null : Number(d.weeklyAmount),
@@ -744,7 +764,7 @@ async function handleSupplier(req, res, pathname, body) {
         let ordersReady = false;
         try { await sb(SUPPLIER_ORDERS + '?select=id&limit=1', 'GET'); ordersReady = true; }
         catch (e) { ordersReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -758,23 +778,32 @@ async function handleSupplier(req, res, pathname, body) {
       if (pathname.endsWith('signup')) {
         const shopName = cleanText(body.shopName, 80);
         if (shopName.length < 2) throw new Error('Shop name is required.');
+        const addr = validateSupplierAddress(body);
         const existing = await sb(SUPPLIERS + '?select=id&email=eq.' + encodeURIComponent(email), 'GET');
         if (existing && existing[0]) { sendJson(res, 409, { error: 'Email already registered. Please log in.' }); return; }
-        const created = await sb(SUPPLIERS, 'POST', { email, shop_name: shopName, password_hash: hashPassword(password) });
+        const created = await sb(SUPPLIERS, 'POST', { email, shop_name: shopName, address: addr.address, postal: addr.postal, unit: addr.unit, password_hash: hashPassword(password) });
         const sup = created[0];
-        sendJson(res, 200, { token: makeToken(sup), supplier: { id: sup.id, email: sup.email, shopName: sup.shop_name } });
+        sendJson(res, 200, { token: makeToken(sup), supplier: publicSupplier(sup) });
         return;
       }
       const rows = await sb(SUPPLIERS + '?select=*&email=eq.' + encodeURIComponent(email), 'GET');
       const sup = rows && rows[0];
       if (!sup || !verifyPassword(password, sup.password_hash)) { sendJson(res, 401, { error: 'Email or password is wrong.' }); return; }
-      sendJson(res, 200, { token: makeToken(sup), supplier: { id: sup.id, email: sup.email, shopName: sup.shop_name } });
+      sendJson(res, 200, { token: makeToken(sup), supplier: publicSupplier(sup) });
       return;
     }
     const auth = readToken(req);
     if (!auth) { sendJson(res, 401, { error: 'Please log in again.' }); return; }
-    if (pathname === '/api/supplier/me') {
-      sendJson(res, 200, { supplier: { id: auth.sub, email: auth.email, shopName: auth.shopName } }); return;
+    if (pathname === '/api/supplier/me' && req.method === 'GET') {
+      let sup=null;
+      try { const rows=await sb(SUPPLIERS+'?select=*&id=eq.'+encodeURIComponent(auth.sub),'GET'); sup=rows&&rows[0]; } catch(e) { if(!isMissingTable(e)) throw e; }
+      sendJson(res, 200, { supplier: publicSupplier(sup||{id:auth.sub,email:auth.email,shop_name:auth.shopName,address:auth.address,postal:auth.postal,unit:auth.unit}) }); return;
+    }
+    if (pathname === '/api/supplier/me' && (req.method === 'PATCH' || req.method === 'POST')) {
+      const addr=validateSupplierAddress(body);
+      const upd=await sb(SUPPLIERS+'?id=eq.'+encodeURIComponent(auth.sub),'PATCH',addr);
+      if(!upd||!upd[0]){sendJson(res,404,{error:'Supplier not found.'});return;}
+      sendJson(res,200,{supplier:publicSupplier(upd[0])}); return;
     }
     if (pathname === '/api/supplier/summary' && req.method === 'GET') {
       // Supplier totals: products, orders, commission, payout owed.
@@ -837,8 +866,11 @@ async function handleSupplier(req, res, pathname, body) {
       try {
         const orows = await sb(SUPPLIER_ORDERS + '?select=id,data,created_at&data->>supplierId=eq.' +
           encodeURIComponent(auth.sub) + '&order=created_at.desc&limit=100', 'GET');
-        const orders = (orows || []).map(publicSupplierOrder);
+        let profile=null;
+        try { const srows=await sb(SUPPLIERS+'?select=*&id=eq.'+encodeURIComponent(auth.sub),'GET'); if(srows&&srows[0]) profile=publicSupplier(srows[0]); } catch(e) {}
+        const orders = (orows || []).map((r)=>{ const o=publicSupplierOrder(r); if(profile) o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit}; return o; });
         sendJson(res, 200, {
+          supplier: profile,
           ordersAvailable: true, setupPending: false,
           newCount: orders.filter((o) => o.status === 'new').length,
           orders,

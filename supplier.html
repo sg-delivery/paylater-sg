@@ -32,6 +32,11 @@ small{color:#567}a{color:#075}
 <section class="card" id="authCard">
 <h2 id="authTitle">Supplier sign up</h2>
 <label>Shop name<input id="shopName" autocomplete="organization"></label>
+<div id="signupAddress">
+<label>Supplier address *<input id="supAddress" autocomplete="street-address" placeholder="Block / street / building"></label>
+<label>Postal code * (6 digits)<input id="supPostal" inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="123456"></label>
+<label>Unit / Level (optional)<input id="supUnit" placeholder="#01-01"></label>
+</div>
 <label>Email<input id="email" type="email" autocomplete="email"></label>
 <label>Password (min 8)<input id="password" type="password" autocomplete="current-password"></label>
 <button id="authBtn">Sign up</button>
@@ -40,6 +45,15 @@ small{color:#567}a{color:#075}
 
 <section class="card" id="portal" hidden>
 <h2 id="welcome"></h2>
+<div id="profileBox" style="background:#e6f6ec;border-radius:12px;padding:12px;margin:10px 0"></div>
+<div id="addressPrompt" hidden style="background:#fff3cd;border:2px solid #e0a800;border-radius:12px;padding:14px;margin:10px 0">
+<h3 style="margin-top:0">⚠️ Complete your supplier address</h3>
+<p><small>Needed for delivery pickup. Book delivery will auto-fill this as pickup address.</small></p>
+<label>Supplier address *<input id="profAddress" autocomplete="street-address"></label>
+<label>Postal code * (6 digits)<input id="profPostal" inputmode="numeric" maxlength="6" autocomplete="postal-code"></label>
+<label>Unit / Level (optional)<input id="profUnit"></label>
+<button id="saveAddress" type="button">Save address</button>
+</div>
 <a href="/orders.html" style="display:block;text-align:center;background:#c0392b;color:#fff;border-radius:12px;padding:16px;font-weight:900;text-decoration:none;margin:10px 0">📦 My Orders <span class="badge" id="orderBadgeTop" hidden style="background:#fff;color:#c0392b"></span></a>
 <button class="ghost" id="logout">Log out</button>
 <h3 id="formTitle">Add product</h3>
@@ -137,12 +151,19 @@ el('pPrice').addEventListener('input',updateCommission);
 el('toggleAuth').onclick=function(){mode=mode==='signup'?'login':'signup';
   el('authTitle').textContent=mode==='signup'?'Supplier sign up':'Supplier log in';
   el('authBtn').textContent=mode==='signup'?'Sign up':'Log in';
-  el('shopName').parentElement.style.display=mode==='signup'?'block':'none';};
+  el('shopName').parentElement.style.display=mode==='signup'?'block':'none';el('signupAddress').style.display=mode==='signup'?'block':'none';};
 el('authBtn').onclick=async function(){
-  try{var j=await api('/api/supplier/'+mode,'POST',{shopName:el('shopName').value,email:el('email').value,password:el('password').value});
+  try{var j=await api('/api/supplier/'+mode,'POST',{shopName:el('shopName').value,address:el('supAddress').value,postal:el('supPostal').value,unit:el('supUnit').value,email:el('email').value,password:el('password').value});
   token=j.token;localStorage.setItem('paylater_supplier_token',token);show('Welcome '+j.supplier.shopName,1);enter(j.supplier);}catch(e){show(e.message)}};
 el('logout').onclick=function(){token='';localStorage.removeItem('paylater_supplier_token');location.reload()};
-function enter(sup){el('authCard').hidden=true;el('portal').hidden=false;el('welcome').textContent=sup.shopName;load()}
+var currentSupplier=null;
+function supplierAddrText(sup){return sup&&sup.address?sup.address+(sup.unit?', '+sup.unit:'')+(sup.postal?' S('+sup.postal+')':''):''}
+function renderProfile(sup){currentSupplier=sup;el('welcome').textContent=sup.shopName;
+  el('profileBox').textContent=sup.addressComplete?('📍 Supplier address: '+supplierAddrText(sup)):('📍 Supplier address not complete yet — please add below.');
+  el('addressPrompt').hidden=!!sup.addressComplete;
+  el('profAddress').value=sup.address||'';el('profPostal').value=sup.postal||'';el('profUnit').value=sup.unit||'';}
+el('saveAddress').onclick=async function(){try{var j=await api('/api/supplier/me','PATCH',{address:el('profAddress').value,postal:el('profPostal').value,unit:el('profUnit').value});renderProfile(j.supplier);show('Supplier address saved ✅',1);loadOrders()}catch(e){show(e.message)}};
+function enter(sup){el('authCard').hidden=true;el('portal').hidden=false;renderProfile(sup);load()}
 var lastNewCount=null, ordersTimer=null;
 function orderWhen(iso){try{return new Date(iso).toLocaleString('en-SG',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})}catch(e){return ''}}
 function notifyNewOrders(n){
@@ -227,6 +248,7 @@ function printOrder(o){
     +'.sign{display:flex;gap:40px;margin-top:44px}.sign div{flex:1}.line{border-bottom:1px solid #111;height:34px}'
     +'@media print{button{display:none}}</style></head><body>'
     +'<div class="shop">'+escHtml(o.supplierName||'PayLater SG supplier')+'</div>'
+    +(o.supplierAddress&&o.supplierAddress.address?'<p class="muted">'+escHtml(o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''))+'</p>':'')
     +'<h1>Delivery Note / Invoice</h1>'
     +'<p class="muted">Order: <b>'+escHtml(o.orderId||'')+'</b> · '+escHtml(orderWhen(o.created_at))
     +' · Status: '+escHtml(String(o.status||'').toUpperCase())+'</p>'
@@ -262,6 +284,7 @@ function deliveryText(o){
   var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'');
   return 'SG Delivery booking — PayLater order '+(o.orderId||'')+'\n'
     +'Item: '+items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':'')+'\n'
+    +'Pickup (supplier): '+((o.supplierAddress&&o.supplierAddress.address)?o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''):'complete supplier address in Supplier Portal')+'\n'
     +'Recipient: '+(c.name||'')+'\n'
     +'Recipient mobile: '+(c.mobile||'')+'\n'
     +'Drop-off address: '+addr+'\n'
@@ -277,6 +300,8 @@ function bookingUrl(o,deliveryToken){
     dropoff:addr,
     dropoffUnit:c.unit||'',
     senderName:o.supplierName||'',
+    pickup:(o.supplierAddress&&o.supplierAddress.address?o.supplierAddress.address+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''):''),
+    pickupUnit:(o.supplierAddress&&o.supplierAddress.unit)||'',
     recipientName:c.name||'',
     recipientPhone:c.mobile||'',
     item:items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':''),
@@ -302,7 +327,7 @@ async function bookDelivery(o){
     try{var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
       document.body.appendChild(ta);ta.select();copied=document.execCommand('copy');document.body.removeChild(ta)}catch(e2){}
   }
-  if(copied)show('✅ SG Delivery opened — recipient, address and item filled in. Choose Pay by Supplier: the delivery fare auto-deducts from your PayLater payout. Just add your pickup address.',1);
+  if(copied)show('✅ SG Delivery opened — recipient, address and item filled in. Choose Pay by Supplier: the delivery fare auto-deducts from your PayLater payout. Pickup address is filled from your supplier address — check it before booking.',1);
   else show('SG Delivery opened. Copy these details into the booking: '+text);
   if(!w)show('✅ Delivery details copied. Open SG Delivery: '+url,1);
 }
@@ -350,6 +375,7 @@ async function loadOrders(){
       lines.push('Payment: '+payLabel(o)+' — '+payInstruction(o));
       payoutLines(o).forEach(function(t){lines.push(t)});
       var c=o.customer||{};
+      if(o.supplierAddress&&o.supplierAddress.address)lines.push('Pickup (supplier): '+o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''));
       if(c.name)lines.push('Customer: '+c.name);
       if(c.address)lines.push('Deliver to: '+c.address+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':''));
       if(o.ageConfirmed)lines.push('🔞 Customer confirmed 18+ — check age on delivery.');
