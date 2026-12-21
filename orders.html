@@ -167,7 +167,7 @@ function deliveryText(o){
     +'Payment: '+payLabel(o)+' — '+payInstruction(o)+'\n'
     +'Note: 🔞 18+ only — check recipient age / ID on delivery. Do not hand over if under 18.';
 }
-function bookingUrl(o){
+function bookingUrl(o,deliveryToken){
   var c=o.customer||{};
   var items=(o.items&&o.items.length)?o.items.map(function(it){return it.name+' x '+it.qty}).join(', '):(o.product||'Liquor order');
   var addr=(c.address||'')+(c.postal?' S('+c.postal+')':'');
@@ -181,19 +181,29 @@ function bookingUrl(o){
     item:items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':''),
     notes:'PayLater order '+(o.orderId||'')+'. Payment: '+payLabel(o)+' — '+payInstruction(o)+' 🔞 18+ only — check recipient age / ID on delivery. Do not hand over if under 18.'
   });
+  // Pay by Supplier: one-time token minted by PayLater server for this
+  // order only (never the supplier login token). SG Delivery then shows
+  // "Pay by Supplier" and the fare auto-deducts from this payout.
+  if(deliveryToken){q.set('paylaterOrderId',o.id||'');q.set('paylaterToken',deliveryToken)}
   return 'https://sg-delivery-customer.onrender.com/?'+q.toString();
 }
 async function bookDelivery(o){
   var text=deliveryText(o);
-  var w=window.open(bookingUrl(o),'_blank');
+  var w=window.open('about:blank','_blank');
+  var url=bookingUrl(o);
+  try{
+    var t=await api('/api/supplier/orders/'+o.id+'/delivery-token','POST',{});
+    if(t&&t.token)url=bookingUrl(o,t.token);
+  }catch(e){show('Pay by Supplier link failed ('+(e.message||e)+') — opening SG Delivery without auto-deduct. Record the fare manually after booking.')}
+  if(w)w.location.href=url;
   var copied=false;
   try{await navigator.clipboard.writeText(text);copied=true}catch(e){
     try{var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
       document.body.appendChild(ta);ta.select();copied=document.execCommand('copy');document.body.removeChild(ta)}catch(e2){}
   }
-  if(copied)show('✅ SG Delivery opened with recipient, address and item already filled in — just add your pickup address. (Details also copied as backup.)',1);
+  if(copied)show('✅ SG Delivery opened — recipient, address and item filled in. Choose Pay by Supplier: the delivery fare auto-deducts from your PayLater payout. Just add your pickup address.',1);
   else show('SG Delivery opened. Copy these details into the booking: '+text);
-  if(!w)show('✅ Delivery details copied. Open SG Delivery: '+bookingUrl(o),1);
+  if(!w)show('✅ Delivery details copied. Open SG Delivery: '+url,1);
 }
 function bookDeliveryBtn(o,d){
   if(o.status!=='confirmed')return;

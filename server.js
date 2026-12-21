@@ -637,6 +637,8 @@ function publicSupplierOrder(r) {
     weeklyAmount: d.weeklyAmount == null ? null : Number(d.weeklyAmount),
     commissionAmount: Number(d.commissionAmount || 0),
     deliveryFare: pay.deliveryFare,
+    deliveryFareSource: d.deliveryFareSource || '',
+    deliveryBooking: d.deliveryBooking ? { sgOrderId: d.deliveryBooking.sgOrderId || '', sgNumber: d.deliveryBooking.sgNumber || '', fare: Number(d.deliveryBooking.fare || 0), recordedAt: d.deliveryBooking.recordedAt || '' } : null,
     supplierPayoutGross: pay.supplierPayoutGross,
     supplierPayout: pay.supplierPayout,
     payoutStatus: d.payoutStatus || '',
@@ -647,6 +649,81 @@ function publicSupplierOrder(r) {
     },
     ageConfirmed: d.ageConfirmed === true,
   };
+}
+
+
+// --- Pay by Supplier (2026-12-21, Jayson): supplier taps Book delivery,
+// this server mints a ONE-TIME token for that confirmed order (supplier
+// login required; only its SHA-256 hash is stored, 2h expiry). The token
+// rides in the SG Delivery prefill link — the supplier login token never
+// leaves PayLater. When the SG Delivery booking is confirmed with payment
+// "Pay by Supplier", the SG Delivery SERVER reports the actual fare here;
+// the fare is deducted from the supplier payout automatically
+// (90% - fare). Idempotent by SG order id: a repeat report for the same
+// SG booking returns ok without deducting twice; a different booking
+// with the same/used token is rejected.
+function deliveryTokenHash(t) {
+  return crypto.createHash('sha256').update('paylater-delivery:' + String(t || '')).digest('hex');
+}
+async function handleDeliveryFareReport(req, res, body) {
+  const ip = req.socket.remoteAddress || 'unknown';
+  if (!rateLimit('delivery-fare:' + ip, 30, 3600 * 1000)) {
+    sendJson(res, 429, { error: 'Too many tries. Try again later.' }); return;
+  }
+  try {
+    const orderRef = cleanText(body && body.orderId, 80);
+    const token = String((body && body.token) || '');
+    const sgOrderId = cleanText(body && body.sgOrderId, 80);
+    if (!orderRef || token.length < 20 || !sgOrderId) {
+      sendJson(res, 400, { error: 'Order, token and SG Delivery booking id are required.' }); return;
+    }
+    const fare = parseDeliveryFare(body.deliveryFare);
+    if (fare <= 0) { sendJson(res, 400, { error: 'Delivery fare must be more than S$0.' }); return; }
+    const query = /^[0-9a-fA-F-]{36}$/.test(orderRef)
+      ? SUPPLIER_ORDERS + '?select=id,data&id=eq.' + encodeURIComponent(orderRef)
+      : SUPPLIER_ORDERS + '?select=id,data&data->>orderId=eq.' + encodeURIComponent(orderRef);
+    const rows = await sb(query, 'GET');
+    const row = rows && rows[0];
+    if (!row || !row.data) { sendJson(res, 404, { error: 'Order not found.' }); return; }
+    const d = row.data;
+    const given = Buffer.from(deliveryTokenHash(token));
+    const stored = Buffer.from(String(d.deliveryTokenHash || ''));
+    if (!stored.length || given.length !== stored.length || !crypto.timingSafeEqual(given, stored)) {
+      sendJson(res, 403, { error: 'Delivery token is not valid for this order.' }); return;
+    }
+    // Idempotent replay of the same SG booking (even after expiry).
+    if (d.deliveryBooking && d.deliveryBooking.sgOrderId === sgOrderId) {
+      sendJson(res, 200, { ok: true, duplicate: true, orderId: d.orderId || '', deliveryFare: payoutBreakdown(d).deliveryFare, supplierPayout: payoutBreakdown(d).supplierPayout });
+      return;
+    }
+    if (d.deliveryBooking && d.deliveryBooking.sgOrderId) {
+      sendJson(res, 409, { error: 'Delivery fare already recorded for this order from another SG Delivery booking.' }); return;
+    }
+    if (!d.deliveryTokenExp || Date.parse(d.deliveryTokenExp) < Date.now()) {
+      sendJson(res, 403, { error: 'Delivery token expired. Tap Book delivery in PayLater again.' }); return;
+    }
+    if (d.status !== 'confirmed') {
+      sendJson(res, 409, { error: 'Order is not confirmed yet.' }); return;
+    }
+    const gross = payoutBreakdown(d).supplierPayoutGross;
+    const data = Object.assign({}, d, {
+      supplierPayoutGross: gross,
+      deliveryFare: fare,
+      supplierPayout: Math.round((gross - fare) * 100) / 100,
+      deliveryFareSource: 'sg-delivery-auto',
+      deliveryFareUpdatedAt: new Date().toISOString(),
+      deliveryBooking: {
+        sgOrderId, sgNumber: cleanText(body.sgNumber, 30), fare,
+        recordedAt: new Date().toISOString(),
+      },
+    });
+    const upd = await sb(SUPPLIER_ORDERS + '?id=eq.' + encodeURIComponent(row.id), 'PATCH', { data });
+    if (!upd || !upd[0]) { sendJson(res, 404, { error: 'Order not found.' }); return; }
+    sendJson(res, 200, { ok: true, duplicate: false, orderId: data.orderId || '', deliveryFare: fare, supplierPayout: data.supplierPayout });
+  } catch (e) {
+    if (isMissingTable(e)) { sendJson(res, 503, { error: 'Order saving setup pending.', setupPending: true }); return; }
+    sendJson(res, 400, { error: e.message || 'Could not record delivery fare.' });
+  }
 }
 
 async function handleSupplier(req, res, pathname, body) {
@@ -667,7 +744,7 @@ async function handleSupplier(req, res, pathname, body) {
         let ordersReady = false;
         try { await sb(SUPPLIER_ORDERS + '?select=id&limit=1', 'GET'); ordersReady = true; }
         catch (e) { ordersReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -771,6 +848,30 @@ async function handleSupplier(req, res, pathname, body) {
           sendJson(res, 200, { ordersAvailable: false, setupPending: true, newCount: 0, orders: [] });
         } else throw e;
       }
+      return;
+    }
+    const tokenMatch = pathname.match(/^\/api\/supplier\/orders\/([0-9a-fA-F-]{36})\/delivery-token$/);
+    if (tokenMatch && req.method === 'POST') {
+      // Mint the one-time Pay-by-Supplier token for own confirmed order.
+      if (!rateLimit('delivery-token:' + auth.sub, 30, 3600 * 1000)) {
+        sendJson(res, 429, { error: 'Too many booking links. Try again later.' }); return;
+      }
+      const rows = await sb(SUPPLIER_ORDERS + '?select=id,data&id=eq.' + encodeURIComponent(tokenMatch[1]), 'GET');
+      const row = rows && rows[0];
+      if (!row || !row.data || row.data.supplierId !== auth.sub) {
+        sendJson(res, 404, { error: 'Order not found.' }); return;
+      }
+      if (row.data.status !== 'confirmed') throw new Error('Confirm the order first, then book delivery.');
+      if (row.data.deliveryBooking && row.data.deliveryBooking.sgOrderId) {
+        sendJson(res, 409, { error: 'Delivery already booked and fare deducted for this order.' }); return;
+      }
+      const token = crypto.randomBytes(32).toString('base64url');
+      const exp = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+      const data = Object.assign({}, row.data, {
+        deliveryTokenHash: deliveryTokenHash(token), deliveryTokenExp: exp,
+      });
+      await sb(SUPPLIER_ORDERS + '?id=eq.' + encodeURIComponent(tokenMatch[1]), 'PATCH', { data });
+      sendJson(res, 200, { token, orderId: row.data.orderId || '', expiresAt: exp });
       return;
     }
     const orderMatch = pathname.match(/^\/api\/supplier\/orders\/([0-9a-fA-F-]{36})$/);
@@ -935,6 +1036,11 @@ const server = http.createServer((req, res) => {
       }
     });
     req.on('error', () => { try { sendJson(res, 400, { error: 'Bad request' }); } catch (e) {} });
+    return;
+  }
+  if (pathname === '/api/liquor-orders/delivery-fare') {
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'POST only' }); return; }
+    readJsonBody(req, res, 16 * 1024, (body) => handleDeliveryFareReport(req, res, body));
     return;
   }
   if (pathname === '/api/liquor-orders') {
