@@ -71,7 +71,7 @@ body{padding-bottom:86px}
   <div id="buyPrice" class="weekly"></div>
   <div id="buyTotalBox" class="totalbox"><div class="tlabel">Total</div><div class="tamount" id="buyTotalAmount">S$0.00</div><div class="tdetail" id="buyTotalDetail"></div></div>
   <div id="buyList" class="note"></div>
-  <p class="note" id="buyNote">This sends an order enquiry to SG ROCK MART / PayLater SG. No payment is taken now. Stock and final price will be confirmed with you before any order or payment. 🔞 18+ only — age check on delivery.</p>
+  <p class="note" id="buyNote">This sends your order to the supplier (SG ROCK MART / PayLater SG) — the supplier is notified in their portal. No payment is taken now. Stock and final price will be confirmed with you before any order or payment. 🔞 18+ only — age check on delivery.</p>
   <div id="buyWeeksWrap" style="display:none">
    <label>Pay by</label>
    <div class="weeks" role="group" aria-label="Pay by weeks">
@@ -93,18 +93,19 @@ body{padding-bottom:86px}
   <label for="buyUnit">Unit / Level (optional)</label>
   <input id="buyUnit" type="text" autocomplete="address-line2" placeholder="e.g. #05-123">
   <div class="age"><input id="buyAge" type="checkbox"><span>I confirm I am 18 years old or above.</span></div>
-  <button id="buySend" class="send" disabled>Send order enquiry</button>
+  <div id="buyResult" class="note" style="margin-top:12px;font-weight:800"></div>
+  <button id="buySend" class="send" disabled>Send order</button>
   <button id="buyCancel" class="cancel">Cancel</button>
  </div>
 </div>
 <script>
 const LIQ=/liquor|whisky|whiskey|wine|gin|vodka|tequila|rum|brandy|cognac|champagne|beer|spirits|liqueur|mezcal|aperitif|amaro|grappa|port|sherry/i;
-let items=[],cat='All',currentList=[],buyItem=null,buyMode='full',buyWeeks=12;
+let items=[],cat='All',currentList=[],buyItem=null,buyMode='full',buyWeeks=12,buySent=false;
 let cart=[];try{cart=JSON.parse(localStorage.getItem('paylaterLiquorCart')||'[]');if(!Array.isArray(cart))cart=[];}catch(e){cart=[];}
 function saveCart(){try{localStorage.setItem('paylaterLiquorCart',JSON.stringify(cart));}catch(e){}renderCart();}
 function cartTotals(){const n=cart.reduce((s,x)=>s+x.qty,0),t=cart.reduce((s,x)=>s+x.qty*Number(x.price||0),0);return{n,t};}
 function renderCart(){const{n,t}=cartTotals();const bar=document.getElementById('cartBar');bar.classList.toggle('show',n>0);document.getElementById('cartInfo').textContent='🛒 '+n+' item'+(n===1?'':'s')+' · S$'+t.toFixed(2)+' · S$'+(t/12).toFixed(2)+'/wk ×12';}
-function addToCart(p,btn){const key=String(p.name||'').trim().toLowerCase();const ex=cart.find(x=>x.key===key);if(ex)ex.qty=Math.min(99,ex.qty+1);else cart.push({key,name:p.name,price:Number(p.price)||0,qty:1});saveCart();if(btn){const old=btn.textContent;btn.textContent='Added ✓';setTimeout(()=>btn.textContent=old,1200);}}
+function addToCart(p,btn){const key=String(p.name||'').trim().toLowerCase();const ex=cart.find(x=>x.key===key);if(ex)ex.qty=Math.min(99,ex.qty+1);else cart.push({key,id:p.id||'',rawId:p.rawId||'',supplierId:p.supplierId||'',supplierName:p.supplierName||'',name:p.name,price:Number(p.price)||0,qty:1});saveCart();if(btn){const old=btn.textContent;btn.textContent='Added ✓';setTimeout(()=>btn.textContent=old,1200);}}
 // Supplier-approved photo overrides by exact product name (Jayson approved 2026-12-21; source shop photo, copyright risk noted).
 const IMAGE_OVERRIDES={
  'the dalmore 12yrs sherry cask 700ml':'https://cdn.shopify.com/s/files/1/0646/4762/6918/files/23_f0aa9bef-94a9-473a-85ce-42657ffa9cee.webp?v=1794902263',
@@ -170,7 +171,7 @@ function updateBuyPrice(){
 function buyReady(){
  const has=buyMode==='cart'?cart.length>0:!!buyItem;
  const qtyOk=buyMode==='cart'||Number(document.getElementById('buyQty').value)>=1;
- const ok=has&&qtyOk&&document.getElementById('buyAge').checked&&document.getElementById('buyName').value.trim()&&document.getElementById('buyPhone').value.trim().length>=8&&document.getElementById('buyAddress').value.trim()&&/^\d{6}$/.test(document.getElementById('buyPostal').value.trim());
+ const ok=!buySent&&has&&qtyOk&&document.getElementById('buyAge').checked&&document.getElementById('buyName').value.trim()&&document.getElementById('buyPhone').value.trim().length>=8&&document.getElementById('buyAddress').value.trim()&&/^\d{6}$/.test(document.getElementById('buyPostal').value.trim());
  document.getElementById('buySend').disabled=!ok;
 }
 function openBuy(p,mode){
@@ -195,6 +196,9 @@ function openBuy(p,mode){
   document.getElementById('buyProduct').textContent=p.name;
  }
  updateBuyPrice();
+ buySent=false;document.getElementById('buyResult').textContent='';
+ const sendBtn=document.getElementById('buySend');sendBtn.textContent='Send order';
+ document.getElementById('buyCancel').textContent='Cancel';
  document.getElementById('buyAge').checked=false;buyReady();
  document.getElementById('buyModal').classList.add('open');
 }
@@ -208,16 +212,21 @@ document.getElementById('buyModal').addEventListener('click',e=>{if(e.target.id=
 document.getElementById('cartClear').onclick=()=>{cart=[];saveCart();};
 document.getElementById('cartEnquiry').onclick=()=>openBuy(null,'cart');
 renderCart();
-document.getElementById('buySend').onclick=()=>{
- let subject,lines;
+function emailFallback(subject,body){
+ location.href='mailto:adminsgdelivery@gmail.com?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
+}
+document.getElementById('buySend').onclick=async()=>{
+ let subject,lines,items;
  if(buyMode==='cart'){
   if(!cart.length)return;const{n,t}=cartTotals();
   subject='Liquor order enquiry: cart ('+n+' items)';
   lines=['I want to order (cart):',...cart.map(x=>'- '+x.name+' x '+x.qty+' = S$'+(x.qty*Number(x.price)).toFixed(2)),'Total listed price: S$'+t.toFixed(2),'Or buy now pay later: S$'+(t/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks'];
+  items=cart.map(x=>({productId:x.id||'',rawId:x.rawId||'',name:x.name,qty:x.qty}));
  }else{
   if(!buyItem)return;
   const qty=Math.max(1,Math.min(99,Number(document.getElementById('buyQty').value)||1));
   const total=qty*Number(buyItem.price);
+  items=[{productId:buyItem.id||'',rawId:buyItem.rawId||'',name:buyItem.name,qty}];
   if(buyMode==='bnpl'){
    subject='Liquor buy now pay later enquiry: '+buyItem.name;
    lines=['I want to buy now pay later:',buyItem.name,'Quantity: '+qty,'Pay by: '+buyWeeks+' weeks','Weekly: S$'+(total/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks','Total listed price: S$'+total.toFixed(2)+' (0% interest)'];
@@ -227,7 +236,45 @@ document.getElementById('buySend').onclick=()=>{
   }
  }
  const body=['Hi SG ROCK MART / PayLater SG,','',...lines,'','This is an order enquiry only, no payment taken. Please confirm stock and final price before order/payment.','I confirm I am 18 years old or above. Age check on delivery.','','Name: '+document.getElementById('buyName').value.trim(),'Mobile: '+document.getElementById('buyPhone').value.trim(),'Delivery address: '+document.getElementById('buyAddress').value.trim(),'Postal code: '+document.getElementById('buyPostal').value.trim(),'Unit / Level: '+(document.getElementById('buyUnit').value.trim()||'-')].join('\n');
- location.href='mailto:adminsgdelivery@gmail.com?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
+ const payload={
+  mode:buyMode,
+  weeks:buyMode==='full'?null:buyWeeks,
+  items,
+  name:document.getElementById('buyName').value.trim(),
+  mobile:document.getElementById('buyPhone').value.trim(),
+  address:document.getElementById('buyAddress').value.trim(),
+  postal:document.getElementById('buyPostal').value.trim(),
+  unit:document.getElementById('buyUnit').value.trim(),
+  ageConfirmed:document.getElementById('buyAge').checked
+ };
+ const btn=document.getElementById('buySend'),result=document.getElementById('buyResult');
+ btn.disabled=true;btn.textContent='Sending order…';result.textContent='';
+ try{
+  const r=await fetch('/api/liquor-orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const j=await r.json().catch(()=>({}));
+  if(r.ok&&j.saved){
+   const ids=(j.orders||[]).map(o=>o.orderId).filter(Boolean).join(', ');
+   result.style.color='#0a7a3d';
+   result.textContent='✅ Order sent'+(ids?' ('+ids+')':'')+' — supplier notified. No payment taken now; supplier will confirm stock and final price with you. 🔞 Age check on delivery.';
+   buySent=true;btn.textContent='Order sent ✓';
+   document.getElementById('buyCancel').textContent='Close';
+   if(buyMode==='cart'){cart=[];saveCart();}
+   return;
+  }
+  // Setup pending or server error: fall back to email so the order
+  // still reaches Jayson, and say so plainly.
+  result.style.color='#8a5a00';
+  result.textContent=j.setupPending
+   ?'Order saving setup pending — opening email instead so your order still goes through.'
+   :'Could not save order online ('+(j.error||'try again')+') — opening email instead.';
+  btn.textContent='Send order';buyReady();
+  setTimeout(()=>emailFallback(subject,body),900);
+ }catch(e){
+  result.style.color='#8a5a00';
+  result.textContent='No connection to order server — opening email instead so your order still goes through.';
+  btn.textContent='Send order';buyReady();
+  setTimeout(()=>emailFallback(subject,body),900);
+ }
 };
 fetch('/api/supplier-products').then(r=>r.json()).then(d=>{
  items=(d.products||[]).filter(isLiquor);

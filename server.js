@@ -431,6 +431,168 @@ async function supplierShopItems() {
   }
   return shopCache.items;
 }
+
+// --- Liquor orders (2026-12-21): customer order enquiry from liquor.html
+// is SAVED server-side and shown to the supplier in supplier.html
+// (My orders + new-order badge, polling). Before this it was email-only,
+// so the supplier page never saw the order. Orders reuse
+// paylater_supplier_orders (jsonb data, type 'liquor_enquiry',
+// status 'new'); supplier id, product name and price are always taken
+// from the database product row, never from the client, so a customer
+// cannot fake a lower total or send the order to another supplier.
+// Cart items from different suppliers become one order per supplier.
+// Until Jayson runs the supplier-orders SQL, POST returns
+// setupPending and liquor.html falls back to the email enquiry.
+const SUPPLIER_ORDERS = 'paylater_supplier_orders';
+function liquorOrderId() {
+  const d = new Date();
+  const ymd = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  return 'LIQ-' + ymd + '-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+}
+async function findSupplierItem(item) {
+  const raw = String((item && (item.rawId || item.productId || item.id)) || '').replace(/^supplier-/, '');
+  if (/^[0-9a-fA-F-]{36}$/.test(raw)) {
+    const rows = await sb(SUPPLIER_ITEMS + '?select=*&id=eq.' + encodeURIComponent(raw), 'GET');
+    if (rows && rows[0]) return rows[0];
+  }
+  // Old saved carts have name only: exact-name lookup.
+  const name = cleanText(item && item.name, 120);
+  if (name) {
+    const rows = await sb(SUPPLIER_ITEMS + '?select=*&name=eq.' + encodeURIComponent(name), 'GET');
+    if (rows && rows[0]) return rows[0];
+  }
+  return null;
+}
+async function handleLiquorOrder(req, res, body) {
+  const ip = req.socket.remoteAddress || 'unknown';
+  try {
+    if (!rateLimit('liquor-order:' + ip, 20, 3600 * 1000)) {
+      sendJson(res, 429, { error: 'Too many orders. Please try again later.' }); return;
+    }
+    body = body || {};
+    const mode = ['full', 'bnpl', 'cart'].includes(body.mode) ? body.mode : '';
+    if (!mode) throw new Error('Please choose Pay now or Buy now pay later.');
+    let weeks = null;
+    if (mode !== 'full') {
+      weeks = Number(body.weeks);
+      if (![4, 8, 12].includes(weeks)) throw new Error('Please choose pay by 4, 8 or 12 weeks.');
+    }
+    if (body.ageConfirmed !== true) throw new Error('Please confirm you are 18 years old or above.');
+    const customer = {
+      name: cleanText(body.name, 80),
+      mobile: cleanText(body.mobile, 20),
+      address: cleanText(body.address, 240),
+      postal: cleanText(body.postal, 6),
+      unit: cleanText(body.unit, 40),
+    };
+    if (customer.name.length < 2) throw new Error('Your name is required.');
+    if (customer.mobile.replace(/\D/g, '').length < 8) throw new Error('Valid mobile number is required.');
+    if (!customer.address) throw new Error('Delivery address is required.');
+    if (!/^\d{6}$/.test(customer.postal)) throw new Error('Postal code must be 6 digits.');
+    const itemsIn = Array.isArray(body.items) ? body.items : [];
+    if (!itemsIn.length || itemsIn.length > 50) throw new Error('No items in order.');
+    // Resolve every item against the database; merge duplicates.
+    const byProduct = new Map();
+    for (const item of itemsIn) {
+      const qty = Number(item && item.qty);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new Error('Quantity must be 1 to 99 per item.');
+      const row = await findSupplierItem(item || {});
+      if (!row) throw new Error('One product is no longer available. Please refresh and try again.');
+      const ex = byProduct.get(row.id);
+      if (ex) ex.qty = Math.min(99, ex.qty + qty);
+      else byProduct.set(row.id, { row, qty });
+    }
+    // One saved order per supplier.
+    const bySupplier = new Map();
+    for (const { row, qty } of byProduct.values()) {
+      const unitCents = Math.round(Number(row.price) * 100);
+      const line = {
+        productId: 'supplier-' + row.id, rawId: row.id,
+        product: row.name, name: row.name, qty,
+        unitPrice: unitCents / 100, lineTotal: (unitCents * qty) / 100,
+      };
+      const group = bySupplier.get(row.supplier_id) ||
+        { supplierId: row.supplier_id, supplierName: row.supplier_name || '', items: [], totalCents: 0, bottles: 0 };
+      group.items.push(line);
+      group.totalCents += unitCents * qty;
+      group.bottles += qty;
+      bySupplier.set(row.supplier_id, group);
+    }
+    const now = new Date().toISOString();
+    const records = [...bySupplier.values()].map((g) => {
+      const total = g.totalCents / 100;
+      const split = commissionSplit(total);
+      const first = g.items[0];
+      return {
+        data: {
+          type: 'liquor_enquiry', source: 'liquor', status: 'new',
+          orderId: liquorOrderId(),
+          supplierId: g.supplierId, supplierName: g.supplierName,
+          isSupplierProduct: true, commissionVerified: true,
+          product: g.items.length === 1 ? first.name : first.name + ' + ' + (g.items.length - 1) + ' more',
+          items: g.items, qty: g.bottles, bottles: g.bottles,
+          price: total, total,
+          mode, weeks,
+          weeklyAmount: weeks ? Math.round(g.totalCents / weeks) / 100 : null,
+          commissionRate: split.commissionRate,
+          commissionAmount: split.commissionAmount,
+          supplierPayout: split.supplierPayout,
+          payoutStatus: 'Pending - enquiry, confirm stock and price first',
+          customer,
+          name: customer.name, mobile: customer.mobile,
+          address: customer.address, postal: customer.postal, unit: customer.unit,
+          ageConfirmed: true,
+          createdAt: now,
+        },
+      };
+    });
+    const created = await sb(SUPPLIER_ORDERS, 'POST', records);
+    sendJson(res, 200, {
+      ok: true, saved: true, setupPending: false,
+      orders: (created || []).map((r) => ({
+        id: r.id, orderId: r.data.orderId, supplierName: r.data.supplierName,
+        total: r.data.total, bottles: r.data.bottles, status: r.data.status,
+        mode: r.data.mode, weeks: r.data.weeks, weeklyAmount: r.data.weeklyAmount,
+      })),
+    });
+  } catch (e) {
+    if (isMissingTable(e)) {
+      sendJson(res, 503, {
+        error: 'Order saving setup pending. Please use the email enquiry for now.',
+        setupPending: true, saved: false,
+      });
+      return;
+    }
+    sendJson(res, e.status && e.status >= 500 ? 502 : 400, { error: e.message || 'Order failed', saved: false });
+  }
+}
+// Shape one saved order row for the supplier My orders list. Customer
+// contact/address only ever goes to the owning supplier (auth checked
+// by caller, query filtered by supplierId from the token).
+function publicSupplierOrder(r) {
+  const d = (r && r.data) || {};
+  const c = d.customer || {};
+  return {
+    id: r.id, orderId: d.orderId || '', type: d.type || 'checkout',
+    status: d.status || 'new', created_at: r.created_at,
+    product: d.product || '',
+    items: Array.isArray(d.items) ? d.items : [],
+    qty: Number(d.qty || d.bottles || 0), bottles: Number(d.bottles || d.qty || 0),
+    price: Number(d.price || d.total || 0), total: Number(d.total || d.price || 0),
+    mode: d.mode || '', weeks: d.weeks || null,
+    weeklyAmount: d.weeklyAmount == null ? null : Number(d.weeklyAmount),
+    commissionAmount: Number(d.commissionAmount || 0),
+    supplierPayout: Number(d.supplierPayout || 0),
+    payoutStatus: d.payoutStatus || '',
+    customer: {
+      name: c.name || d.name || '', mobile: c.mobile || d.mobile || '',
+      address: c.address || d.address || '', postal: c.postal || d.postal || '',
+      unit: c.unit || d.unit || '',
+    },
+    ageConfirmed: d.ageConfirmed === true,
+  };
+}
+
 async function handleSupplier(req, res, pathname, body) {
   const ip = req.socket.remoteAddress || 'unknown';
   try {
@@ -446,7 +608,10 @@ async function handleSupplier(req, res, pathname, body) {
         let multiPhotoReady = false;
         try { await sb(SUPPLIER_ITEMS + '?select=image_urls&limit=1', 'GET'); multiPhotoReady = true; }
         catch (e) { multiPhotoReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100 });
+        let ordersReady = false;
+        try { await sb(SUPPLIER_ORDERS + '?select=id&limit=1', 'GET'); ordersReady = true; }
+        catch (e) { ordersReady = false; }
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -491,12 +656,19 @@ async function handleSupplier(req, res, pathname, body) {
       } catch (e) {
         if (isMissingTable(e)) { ordersAvailable = false; orows = []; } else throw e;
       }
-      let salesCents = 0, commissionCents = 0, payoutCents = 0;
+      let salesCents = 0, commissionCents = 0, payoutCents = 0, countedOrders = 0, newOrderCount = 0;
       const orders = (orows || []).map((r) => {
         const d = r.data || {};
-        salesCents += Math.round(Number(d.price || 0) * 100);
-        commissionCents += Math.round(Number(d.commissionAmount || 0) * 100);
-        payoutCents += Math.round(Number(d.supplierPayout || 0) * 100);
+        if ((d.status || 'new') === 'new') newOrderCount += 1;
+        // Liquor enquiry is not a sale yet: only count money totals
+        // once the supplier confirms it. Checkout orders count as before.
+        const countsAsSale = d.type !== 'liquor_enquiry' || d.status === 'confirmed';
+        if (countsAsSale) {
+          countedOrders += 1;
+          salesCents += Math.round(Number(d.price || 0) * 100);
+          commissionCents += Math.round(Number(d.commissionAmount || 0) * 100);
+          payoutCents += Math.round(Number(d.supplierPayout || 0) * 100);
+        }
         return {
           orderId: d.orderId || '', product: d.product || '', price: Number(d.price || 0),
           commissionAmount: Number(d.commissionAmount || 0), supplierPayout: Number(d.supplierPayout || 0),
@@ -508,12 +680,52 @@ async function handleSupplier(req, res, pathname, body) {
         commissionRate: COMMISSION_RATE,
         productCount: (prows || []).length,
         ordersAvailable,
-        orderCount: orders.length,
+        orderCount: countedOrders,
+        totalOrderCount: orders.length,
+        newOrderCount,
         totalSales: salesCents / 100,
         totalCommission: commissionCents / 100,
         totalPayoutOwed: payoutCents / 100,
         orders: orders.slice(0, 20),
       });
+      return;
+    }
+    if (pathname === '/api/supplier/orders' && req.method === 'GET') {
+      // My orders for the logged-in supplier only (token supplier id).
+      // Missing orders table degrades to setup-pending, never an error
+      // page, so polling in supplier.html stays quiet until SQL is run.
+      try {
+        const orows = await sb(SUPPLIER_ORDERS + '?select=id,data,created_at&data->>supplierId=eq.' +
+          encodeURIComponent(auth.sub) + '&order=created_at.desc&limit=100', 'GET');
+        const orders = (orows || []).map(publicSupplierOrder);
+        sendJson(res, 200, {
+          ordersAvailable: true, setupPending: false,
+          newCount: orders.filter((o) => o.status === 'new').length,
+          orders,
+        });
+      } catch (e) {
+        if (isMissingTable(e)) {
+          sendJson(res, 200, { ordersAvailable: false, setupPending: true, newCount: 0, orders: [] });
+        } else throw e;
+      }
+      return;
+    }
+    const orderMatch = pathname.match(/^\/api\/supplier\/orders\/([0-9a-fA-F-]{36})$/);
+    if (orderMatch && req.method === 'PATCH') {
+      // Supplier marks own order seen / confirmed / cancelled. Ownership
+      // checked against the saved supplierId; money/customer fields are
+      // preserved from the saved record, only status changes.
+      const status = cleanText(body && body.status, 20);
+      if (!['seen', 'confirmed', 'cancelled'].includes(status)) throw new Error('Status must be seen, confirmed or cancelled.');
+      const rows = await sb(SUPPLIER_ORDERS + '?select=id,data&id=eq.' + encodeURIComponent(orderMatch[1]), 'GET');
+      const row = rows && rows[0];
+      if (!row || !row.data || row.data.supplierId !== auth.sub) {
+        sendJson(res, 404, { error: 'Order not found.' }); return;
+      }
+      const data = Object.assign({}, row.data, { status, statusUpdatedAt: new Date().toISOString() });
+      const upd = await sb(SUPPLIER_ORDERS + '?id=eq.' + encodeURIComponent(orderMatch[1]), 'PATCH', { data });
+      if (!upd || !upd[0]) { sendJson(res, 404, { error: 'Order not found.' }); return; }
+      sendJson(res, 200, { order: publicSupplierOrder(upd[0]) });
       return;
     }
     if (pathname === '/api/supplier/upload-photo' && req.method === 'POST') {
@@ -641,6 +853,11 @@ const server = http.createServer((req, res) => {
       }
     });
     req.on('error', () => { try { sendJson(res, 400, { error: 'Bad request' }); } catch (e) {} });
+    return;
+  }
+  if (pathname === '/api/liquor-orders') {
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'POST only' }); return; }
+    readJsonBody(req, res, 64 * 1024, (body) => handleLiquorOrder(req, res, body));
     return;
   }
   if (pathname === '/api/supplier-products') {

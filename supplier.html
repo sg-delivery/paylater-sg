@@ -16,6 +16,12 @@ button.ghost{background:#e8f2ec;color:#075}button.danger{background:#c0392b}
 .msg{padding:12px;border-radius:12px;margin:12px 0;display:none}.err{background:#fdecea;color:#900}.ok{background:#e6f6ec;color:#064}
 .prod{border-top:1px solid #eee;padding:12px 0}.prod img{max-width:100%;border-radius:12px}
 small{color:#567}a{color:#075}
+.badge{display:inline-block;background:#c0392b;color:#fff;border-radius:999px;padding:2px 10px;font-size:14px;vertical-align:middle}
+.badge[hidden]{display:none}
+.order{border:2px solid #e3ece5;border-radius:14px;padding:12px;margin:10px 0}
+.order.new{border-color:#c0392b;background:#fff8f6}
+.order .status{font-weight:900}.order.new .status{color:#c0392b}
+.order button{margin:8px 8px 0 0;padding:10px 14px}
 </style></head><body><main>
 <h1>PayLater SG Supplier</h1>
 <p>Add your product — it shows in the PayLater shop <b>directly, no approval wait</b>.</p>
@@ -58,6 +64,11 @@ small{color:#567}a{color:#075}
 <input id="csvFile" type="file" accept=".csv,text/csv" hidden>
 <div id="csvPreview"></div>
 <button id="csvImportBtn" hidden>Import products — go live now</button>
+<h3>My orders <span class="badge" id="orderBadge" hidden></span></h3>
+<p><small>New customer orders show here automatically (checks every 30 seconds while this page is open). Keep this page open on your phone to get notified.</small></p>
+<button class="ghost" id="notifyBtn" type="button">🔔 Enable phone notifications</button>
+<button class="ghost" id="ordersRefresh" type="button">Refresh orders</button>
+<div id="orders">Loading orders…</div>
 <h3>My totals</h3><div id="totals">Loading…</div>
 <h3>My products</h3><div id="list"></div>
 </section>
@@ -131,6 +142,90 @@ el('authBtn').onclick=async function(){
   token=j.token;localStorage.setItem('paylater_supplier_token',token);show('Welcome '+j.supplier.shopName,1);enter(j.supplier);}catch(e){show(e.message)}};
 el('logout').onclick=function(){token='';localStorage.removeItem('paylater_supplier_token');location.reload()};
 function enter(sup){el('authCard').hidden=true;el('portal').hidden=false;el('welcome').textContent=sup.shopName;load()}
+var lastNewCount=null, ordersTimer=null;
+function orderWhen(iso){try{return new Date(iso).toLocaleString('en-SG',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})}catch(e){return ''}}
+function notifyNewOrders(n){
+  document.title='('+n+' new order'+(n===1?'':'s')+') PayLater SG — Supplier Portal';
+  if(navigator.vibrate)navigator.vibrate([200,100,200]);
+  try{
+    if(window.Notification&&Notification.permission==='granted'){
+      new Notification('New PayLater order',{body:n+' new order(s) — open Supplier Portal, My orders.'});
+    }
+  }catch(e){}
+}
+async function loadOrders(){
+  var box=el('orders');if(!box||!token)return;
+  try{
+    var j=await api('/api/supplier/orders');
+    var badge=el('orderBadge');
+    if(j.setupPending||j.ordersAvailable===false){
+      badge.hidden=true;
+      box.textContent='Orders setup pending — order saving is not switched on yet. Customer orders still come by email for now.';
+      return;
+    }
+    var n=j.newCount||0;
+    badge.hidden=n===0;badge.textContent=n+' NEW';
+    if(lastNewCount!==null&&n>lastNewCount){notifyNewOrders(n);show('🔔 '+n+' new order(s) — see My orders below',1)}
+    if(n===0)document.title='PayLater SG — Supplier Portal';
+    lastNewCount=n;
+    box.textContent='';
+    if(!j.orders.length){box.textContent='No orders yet. New orders will show here.';return}
+    j.orders.forEach(function(o){
+      var d=document.createElement('div');d.className='order'+(o.status==='new'?' new':'');
+      var head=document.createElement('div');
+      var st=document.createElement('span');st.className='status';
+      st.textContent=(o.status==='new'?'🔴 NEW ORDER':o.status.toUpperCase())+' · '+(o.orderId||'');
+      head.appendChild(st);
+      head.appendChild(document.createTextNode(' · '+orderWhen(o.created_at)));
+      d.appendChild(head);
+      var lines=[];
+      if(o.items&&o.items.length){
+        o.items.forEach(function(it){lines.push('• '+it.name+' × '+it.qty+' — '+money(it.lineTotal))});
+      }else if(o.product){lines.push('• '+o.product)}
+      lines.push('Total: '+money(o.total)+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':''));
+      if(o.mode==='bnpl'||o.mode==='cart'){
+        if(o.weeks)lines.push('Buy now pay later: '+money(o.weeklyAmount)+' / week × '+o.weeks+' weeks');
+      }else if(o.mode==='full'){lines.push('Pay now, no instalment')}
+      lines.push('Company commission (10%): '+money(o.commissionAmount)+' · You receive (90%): '+money(o.supplierPayout));
+      var c=o.customer||{};
+      if(c.name)lines.push('Customer: '+c.name);
+      if(c.address)lines.push('Deliver to: '+c.address+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':''));
+      if(o.ageConfirmed)lines.push('🔞 Customer confirmed 18+ — check age on delivery.');
+      lines.forEach(function(t){var div=document.createElement('div');div.textContent=t;d.appendChild(div)});
+      if(c.mobile){
+        var div2=document.createElement('div');
+        div2.appendChild(document.createTextNode('Mobile: '));
+        var a=document.createElement('a');a.href='tel:'+c.mobile.replace(/[^0-9+]/g,'');a.textContent=c.mobile;
+        div2.appendChild(a);d.appendChild(div2);
+      }
+      function statusBtn(label,status,ghost){
+        var b=document.createElement('button');if(ghost)b.className='ghost';b.type='button';b.textContent=label;
+        b.onclick=async function(){b.disabled=true;
+          try{await api('/api/supplier/orders/'+o.id,'PATCH',{status:status});show('Order '+status,1);loadOrders();loadTotals()}
+          catch(e){show(e.message);b.disabled=false}};
+        d.appendChild(b);
+      }
+      if(o.status==='new')statusBtn('Mark seen','seen',true);
+      if(o.status==='new'||o.status==='seen'){statusBtn('Confirm order','confirmed',false);statusBtn('Cancel','cancelled',true)}
+      box.appendChild(d);
+    });
+  }catch(e){box.textContent='Orders unavailable right now. Tap Refresh orders.'}
+}
+function startOrdersPolling(){
+  loadOrders();
+  if(ordersTimer)clearInterval(ordersTimer);
+  ordersTimer=setInterval(function(){if(token&&!document.hidden)loadOrders()},30000);
+}
+el('ordersRefresh').onclick=function(){loadOrders()};
+el('notifyBtn').onclick=async function(){
+  if(!window.Notification){show('This browser does not support notifications. Keep this page open — new orders show here with a red badge.');return}
+  try{
+    var perm=await Notification.requestPermission();
+    if(perm==='granted'){show('Notifications on. Keep this page open to receive new-order alerts.',1);
+      new Notification('PayLater Supplier',{body:'New-order notifications are on.'});}
+    else show('Notifications not allowed. New orders still show here with a red badge while this page is open.');
+  }catch(e){show('Cannot turn on notifications here. New orders still show with a red badge.')}
+};
 async function loadTotals(){
   var box=el('totals');
   try{var j=await api('/api/supplier/summary');box.textContent='';
@@ -146,6 +241,7 @@ async function loadTotals(){
   }catch(e){box.textContent='Totals unavailable right now.'}
 }
 async function load(){
+  startOrdersPolling();
   loadTotals();
   var j=await api('/api/supplier/products');var list=el('list');list.textContent='';
   if(!j.products.length){list.textContent='No products yet.';return}
