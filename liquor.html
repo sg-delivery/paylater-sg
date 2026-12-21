@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Liquor — PayLater SG</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f7f2;color:#102018}
+header{background:#071426;color:#fff;padding:18px 16px}header a{color:#9fe8b1;text-decoration:none;font-weight:700}
+h1{margin:8px 0 4px;font-size:30px}.sub{opacity:.85}
+.warn{background:#fff3cd;border:1px solid #e6c65c;color:#5c4700;margin:14px;padding:12px 14px;border-radius:14px;font-weight:700}
+.bar{display:flex;gap:8px;flex-wrap:wrap;padding:0 14px 6px}
+input{flex:1;min-width:180px;padding:12px;border:1px solid #cfd8cf;border-radius:12px;font-size:16px}
+.chip{border:1px solid #b9c9ba;background:#fff;border-radius:999px;padding:9px 13px;font-weight:700;cursor:pointer}
+.chip.on{background:#0a7a3d;color:#fff;border-color:#0a7a3d}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;padding:14px;max-width:980px;margin:auto}
+.card{background:#fff;border:1px solid #e0e7df;border-radius:16px;padding:14px}
+.thumb{height:110px;border-radius:12px;background:linear-gradient(135deg,#071426,#14532d);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:20px;text-align:center;padding:8px;overflow:hidden}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.cat{color:#0a7a3d;font-weight:800;font-size:12px;text-transform:uppercase;margin-top:10px}
+.name{font-weight:800;margin:4px 0}.desc{color:#5b6b5e;font-size:13px}
+.price{font-size:20px;font-weight:900;margin-top:8px}.weekly{color:#0a7a3d;font-weight:700;font-size:13px}
+.stock{font-size:12px;color:#8a5a00;font-weight:700;margin-top:4px}
+.msg{padding:24px;text-align:center;color:#5b6b5e}
+</style></head><body>
+<header><a href="/">← Back to shop</a><h1>🍾 Liquor</h1><div class="sub">All liquor products · SG ROCK MART · Pay weekly, 0% interest</div></header>
+<div class="warn">🔞 18+ only. Age check on delivery. Price to confirm before order.</div>
+<div class="bar"><input id="q" type="search" placeholder="Search whisky, wine, gin…"><span id="chips"></span></div>
+<div id="count" class="msg">Loading liquor…</div>
+<main id="grid" class="grid"></main>
+<script>
+const LIQ=/liquor|whisky|whiskey|wine|gin|vodka|tequila|rum|brandy|cognac|champagne|beer|spirits|liqueur|mezcal|aperitif|amaro|grappa|port|sherry/i;
+let items=[],cat='All';
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function isLiquor(p){return /sg rock mart/i.test(p.supplierName||'')||LIQ.test([p.category,p.description,p.name,p.brand].join(' '));}
+function render(){
+ const q=document.getElementById('q').value.trim().toLowerCase();
+ const list=items.filter(p=>(cat==='All'||p.category===cat)&&(!q||[p.name,p.brand,p.category].join(' ').toLowerCase().includes(q)));
+ document.getElementById('count').textContent=list.length+' liquor products';
+ document.getElementById('grid').innerHTML=list.map(p=>{
+  const img=p.image?'<img src="'+esc(p.image)+'" alt="">':esc(p.category||'Liquor');
+  const weekly=(Number(p.price)/12).toFixed(2);
+  return '<article class="card"><div class="thumb">'+img+'</div><div class="cat">'+esc(p.category)+'</div><div class="name">'+esc(p.name)+'</div><div class="desc">'+esc(p.description)+'</div><div class="price">S$'+Number(p.price).toFixed(2)+'</div><div class="weekly">S$'+weekly+' / week × 12</div><div class="stock">'+(Number(p.stock)>0?'Stock: '+esc(p.stock):'Stock to confirm')+' · '+esc(p.supplierName)+'</div></article>';
+ }).join('')||'<div class="msg">No liquor found.</div>';
+}
+fetch('/api/supplier-products').then(r=>r.json()).then(d=>{
+ items=(d.products||[]).filter(isLiquor);
+ const cats=['All',...new Set(items.map(p=>p.category).filter(Boolean))];
+ document.getElementById('chips').innerHTML=cats.map(c=>'<button class="chip'+(c==='All'?' on':'')+'" data-cat="'+esc(c)+'">'+esc(c)+'</button>').join(' ');
+ document.querySelectorAll('.chip').forEach(b=>b.onclick=()=>{cat=b.dataset.cat;document.querySelectorAll('.chip').forEach(x=>x.classList.toggle('on',x===b));render();});
+ render();
+}).catch(()=>{document.getElementById('count').textContent='Could not load liquor. Please refresh.';});
+document.getElementById('q').addEventListener('input',render);
+</script></body></html>
