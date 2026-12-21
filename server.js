@@ -107,6 +107,71 @@ async function sb(pathname, method, body) {
   return json;
 }
 
+// Order item photos (2026-12-21, Jayson): thumbnail beside each order
+// item. Product photo first (supplier uploaded), then the same
+// supplier-approved photo overrides by exact product name used on
+// liquor.html, else no image and the pages show the category box.
+const PRODUCT_IMAGE_OVERRIDES = {
+  'the dalmore 12yrs sherry cask 700ml': 'https://cdn.shopify.com/s/files/1/0646/4762/6918/files/23_f0aa9bef-94a9-473a-85ce-42657ffa9cee.webp?v=1794902263',
+  'jura 12yrs 700ml': 'https://theliquidcollection.com/cdn/shop/files/260_68eab511-2e44-44bf-a353-9ca7c9f1237b.webp?v=1795402379&width=800',
+  'tamnavulin double cask 700ml': 'https://assets.superliquor.co.nz/thumbs/0016379_550.png',
+  'shackleton blended malt 700ml': 'https://cdn.shopify.com/s/files/1/0667/3711/1320/files/Mackinlay_sShackleton700ml.png?v=1757051237&width=800',
+  'whyte & mackay blended scotch 700ml': 'https://theliquidcollection.com/cdn/shop/files/wm-1.webp?v=1752051602&width=800',
+  'emperador light brandy 750ml': 'https://cdn.tatlerasia.com/tatlerasia/i/2022/06/28173915-emperador_cover_611x1500.jpg',
+  'the bar premium dry gin 750ml': 'https://s3.ap-south-1.amazonaws.com/catalog-india.citydrinks.com/products/2a8fc80d-eaa7-409e-97f2-483ee105e9a5.webp',
+  'nordes atlantic galician gin 700ml': 'https://theliquidcollection.com/cdn/shop/files/NG.webp?v=1750925618&width=800',
+  'duck hunter marlborough sauvignon blanc 750ml': 'https://theliquidcollection.com/cdn/shop/files/DuckHunterMarlboroughSauvignonBlanc-75cl.webp?v=1777974717&width=800',
+  'kangaroo ridge chardonnay 750ml': 'https://theliquidcollection.com/cdn/shop/files/kangarooridgechardonaat.jpg?v=1778225726&width=800',
+  'chateau tanunda grand barossa riesling 750ml': 'https://theliquidcollection.com/cdn/shop/files/ChateauTanundaGrandBarossaRiesling.jpg?v=1778224924&width=800',
+};
+function safeImageUrl(u) {
+  const t = String(u || '').trim();
+  if (!/^https?:\/\/[^\s"'<>]+$/i.test(t)) return '';
+  try { return new URL(t).toString(); } catch (e) { return ''; }
+}
+function productImageFor(source, name) {
+  const o = source || {};
+  const cand = (Array.isArray(o.image_urls) && o.image_urls[0]) || o.image_url ||
+    o.image || (Array.isArray(o.images) && o.images[0]) || '';
+  return safeImageUrl(cand) ||
+    PRODUCT_IMAGE_OVERRIDES[String(name || o.name || o.product || '').trim().toLowerCase()] || '';
+}
+// Enrich saved order items with image/category/brand for thumbnails.
+// productRows = this supplier's current products (old orders saved
+// before image/category were stamped still get them by id or name).
+function enrichOrderItems(d, productRows) {
+  const byId = new Map(), byName = new Map();
+  (productRows || []).forEach((r) => {
+    if (!r) return;
+    if (r.id) byId.set(String(r.id), r);
+    if (r.name) byName.set(String(r.name).trim().toLowerCase(), r);
+  });
+  let items = Array.isArray(d.items) ? d.items : [];
+  if (!items.length && d.product) {
+    const qty = Number(d.qty || d.bottles || 1) || 1;
+    const total = Number(d.total || d.price || 0);
+    items = [{
+      productId: d.productId || '', rawId: String(d.productId || '').replace(/^supplier-/, ''),
+      name: d.product, product: d.product, qty,
+      unitPrice: qty ? Math.round((total / qty) * 100) / 100 : total, lineTotal: total,
+      image: d.image || '', category: d.category || '', brand: d.brand || '',
+    }];
+  }
+  return items.map((it) => {
+    const item = Object.assign({}, it || {});
+    const rawId = String(item.rawId || item.productId || item.id || '').replace(/^supplier-/, '');
+    const name = item.name || item.product || '';
+    const row = byId.get(rawId) || byName.get(String(name).trim().toLowerCase()) || null;
+    item.name = name || (row && row.name) || '';
+    item.category = item.category || (row && row.category) || '';
+    item.brand = item.brand || (row && row.brand) || '';
+    // Database product photo / override wins over any stored client URL.
+    item.image = productImageFor(row, item.name) || safeImageUrl(item.image) ||
+      PRODUCT_IMAGE_OVERRIDES[String(item.name).trim().toLowerCase()] || '';
+    return item;
+  });
+}
+
 // Stamp commission on a supplier order record, server-side only.
 // Client-sent commission/payout/supplier fields are stripped and replaced.
 // When the order carries a supplier product id (supplier-<uuid>, sent by
@@ -120,6 +185,7 @@ async function stampSupplierOrder(value) {
   delete v.commissionRate; delete v.commissionAmount; delete v.supplierPayout;
   delete v.commissionVerified; delete v.isSupplierProduct;
   delete v.deliveryFare; delete v.supplierPayoutGross;
+  delete v.image; delete v.category; delete v.brand;
   const pid = String(v.productId || '');
   const m = pid.match(/^supplier-([0-9a-fA-F-]{36})$/);
   if (m) {
@@ -135,6 +201,14 @@ async function stampSupplierOrder(value) {
       v.supplierId = row.supplier_id;
       v.supplierName = row.supplier_name || '';
       v.product = row.name;
+      v.category = row.category || '';
+      v.brand = row.brand || '';
+      v.image = productImageFor(row, row.name);
+      if (!Array.isArray(v.items) || !v.items.length) {
+        v.items = [{ productId: 'supplier-' + row.id, rawId: row.id, name: row.name, product: row.name,
+          qty: Number(v.qty || 1) || 1, unitPrice: split.price, lineTotal: split.price,
+          category: v.category, brand: v.brand, image: v.image }];
+      }
       v.price = split.price;
       v.commissionRate = split.commissionRate;
       v.commissionAmount = split.commissionAmount;
@@ -220,7 +294,7 @@ async function handleRecords(payload) {
         data = Object.assign({}, value);
         ['isSupplierProduct', 'commissionVerified', 'commissionRate', 'commissionAmount',
          'supplierPayout', 'supplierPayoutGross', 'deliveryFare', 'supplierId', 'supplierName', 'productId', 'product', 'price',
-         'payoutStatus'].forEach((k) => {
+         'payoutStatus', 'image', 'category', 'brand', 'items'].forEach((k) => {
           if (k in old) data[k] = old[k]; else delete data[k];
         });
       } else {
@@ -629,6 +703,8 @@ async function handleLiquorOrder(req, res, body) {
       const line = {
         productId: 'supplier-' + row.id, rawId: row.id,
         product: row.name, name: row.name, qty,
+        category: row.category || '', brand: row.brand || '',
+        image: productImageFor(row, row.name),
         unitPrice: unitCents / 100, lineTotal: (unitCents * qty) / 100,
       };
       const group = bySupplier.get(row.supplier_id) ||
@@ -692,7 +768,7 @@ async function handleLiquorOrder(req, res, body) {
 // Shape one saved order row for the supplier My orders list. Customer
 // contact/address only ever goes to the owning supplier (auth checked
 // by caller, query filtered by supplierId from the token).
-function publicSupplierOrder(r) {
+function publicSupplierOrder(r, productRows) {
   const d = (r && r.data) || {};
   const c = d.customer || {};
   const pay = payoutBreakdown(d);
@@ -700,7 +776,7 @@ function publicSupplierOrder(r) {
     id: r.id, orderId: d.orderId || '', type: d.type || 'checkout',
     status: d.status || 'new', created_at: r.created_at,
     product: d.product || '',
-    items: Array.isArray(d.items) ? d.items : [],
+    items: enrichOrderItems(d, productRows),
     qty: Number(d.qty || d.bottles || 0), bottles: Number(d.bottles || d.qty || 0),
     price: Number(d.price || d.total || 0), total: Number(d.total || d.price || 0),
     supplierName: d.supplierName || '',
@@ -943,7 +1019,7 @@ async function handleSupplier(req, res, pathname, body) {
         let walletReady = false;
         try { await sb(SUPPLIERS + '?select=bank_name,bank_account_holder,bank_account_number&limit=1', 'GET'); walletReady = ordersReady; }
         catch (e) { walletReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, supplierProfile: true, profileReady });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, orderItemPhotos: true, supplierProfile: true, profileReady });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -1109,7 +1185,12 @@ async function handleSupplier(req, res, pathname, body) {
           encodeURIComponent(auth.sub) + '&order=created_at.desc&limit=100', 'GET');
         let profile=null;
         try { const srows=await sb(SUPPLIERS+'?select=*&id=eq.'+encodeURIComponent(auth.sub),'GET'); if(srows&&srows[0]) profile=publicSupplier(srows[0]); } catch(e) {}
-        const orders = (orows || []).filter((r)=>!isCashout(r.data)).map((r)=>{ const o=publicSupplierOrder(r); if(profile){o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit};o.supplierContact={officePhone:profile.officePhone,contactPersonName:profile.contactPersonName,contactPersonPhone:profile.contactPersonPhone};o.supplierProfileComplete=profile.profileComplete;} return o; });
+        // Product rows so old order items (saved before image/category
+        // stamping) still show a photo thumbnail or category fallback.
+        let productRows=[];
+        try { productRows=await sb(SUPPLIER_ITEMS+'?select=id,name,brand,category,image_url,image_urls&supplier_id=eq.'+encodeURIComponent(auth.sub),'GET')||[]; }
+        catch(e) { try { productRows=await sb(SUPPLIER_ITEMS+'?select=id,name,brand,category,image_url&supplier_id=eq.'+encodeURIComponent(auth.sub),'GET')||[]; } catch(e2) { productRows=[]; } }
+        const orders = (orows || []).filter((r)=>!isCashout(r.data)).map((r)=>{ const o=publicSupplierOrder(r, productRows); if(profile){o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit};o.supplierContact={officePhone:profile.officePhone,contactPersonName:profile.contactPersonName,contactPersonPhone:profile.contactPersonPhone};o.supplierProfileComplete=profile.profileComplete;} return o; });
         sendJson(res, 200, {
           supplier: profile,
           ordersAvailable: true, setupPending: false,
