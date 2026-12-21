@@ -478,6 +478,18 @@ async function handleLiquorOrder(req, res, body) {
       if (![4, 8, 12].includes(weeks)) throw new Error('Please choose pay by 4, 8 or 12 weeks.');
     }
     if (body.ageConfirmed !== true) throw new Error('Please confirm you are 18 years old or above.');
+    // Payment method (2026-12-21, Jayson): customer chooses Card /
+    // Cash / PayNow. Cash = driver collects cash on delivery.
+    // Card/PayNow = paid on the PayLater system (enquiry only here,
+    // no payment is taken by this endpoint). Anything else blocked.
+    const paymentMethod = cleanText(body.paymentMethod, 20).toLowerCase();
+    if (!['card', 'cash', 'paynow'].includes(paymentMethod)) {
+      throw new Error('Please choose payment by Card, Cash or PayNow.');
+    }
+    const paymentNote = paymentMethod === 'cash'
+      ? 'Cash — driver to collect cash from customer on delivery.'
+      : (paymentMethod === 'card' ? 'Card' : 'PayNow') +
+        ' — pay on PayLater system; driver do not collect cash. Confirm payment in system before handing over.';
     const customer = {
       name: cleanText(body.name, 80),
       mobile: cleanText(body.mobile, 20),
@@ -532,7 +544,7 @@ async function handleLiquorOrder(req, res, body) {
           product: g.items.length === 1 ? first.name : first.name + ' + ' + (g.items.length - 1) + ' more',
           items: g.items, qty: g.bottles, bottles: g.bottles,
           price: total, total,
-          mode, weeks,
+          mode, weeks, paymentMethod, paymentNote,
           weeklyAmount: weeks ? Math.round(g.totalCents / weeks) / 100 : null,
           commissionRate: split.commissionRate,
           commissionAmount: split.commissionAmount,
@@ -553,6 +565,7 @@ async function handleLiquorOrder(req, res, body) {
         id: r.id, orderId: r.data.orderId, supplierName: r.data.supplierName,
         total: r.data.total, bottles: r.data.bottles, status: r.data.status,
         mode: r.data.mode, weeks: r.data.weeks, weeklyAmount: r.data.weeklyAmount,
+        paymentMethod: r.data.paymentMethod || '', paymentNote: r.data.paymentNote || '',
       })),
     });
   } catch (e) {
@@ -579,7 +592,9 @@ function publicSupplierOrder(r) {
     items: Array.isArray(d.items) ? d.items : [],
     qty: Number(d.qty || d.bottles || 0), bottles: Number(d.bottles || d.qty || 0),
     price: Number(d.price || d.total || 0), total: Number(d.total || d.price || 0),
+    supplierName: d.supplierName || '',
     mode: d.mode || '', weeks: d.weeks || null,
+    paymentMethod: d.paymentMethod || '', paymentNote: d.paymentNote || '',
     weeklyAmount: d.weeklyAmount == null ? null : Number(d.weeklyAmount),
     commissionAmount: Number(d.commissionAmount || 0),
     supplierPayout: Number(d.supplierPayout || 0),

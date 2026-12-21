@@ -53,6 +53,13 @@ body{padding-bottom:86px}
 .weekbox.on{background:#0a7a3d;color:#fff;border-color:#0a7a3d}
 .weekbox.on small{color:#d8f3df}
 .weekbox:active{transform:scale(.98)}
+.paymethods{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:6px}
+.paybox{background:#fff;color:#102018;border:2px solid #cfd8cf;border-radius:12px;padding:12px 6px;font-size:15px;font-weight:900;cursor:pointer;text-align:center}
+.paybox small{display:block;font-size:11px;font-weight:700;color:#5b6b5e;margin-top:3px}
+.paybox.on{background:#071426;color:#fff;border-color:#071426}
+.paybox.on small{color:#9fe8b1}
+.paybox:active{transform:scale(.98)}
+#payNote{margin-top:8px;font-weight:700;color:#8a5a00}
 .totalbox{background:#071426;color:#fff;border-radius:14px;padding:14px 16px;margin-top:12px;text-align:center}
 .totalbox .tlabel{font-size:13px;font-weight:700;opacity:.85;text-transform:uppercase;letter-spacing:.04em}
 .totalbox .tamount{font-size:30px;font-weight:900;line-height:1.15}
@@ -80,6 +87,13 @@ body{padding-bottom:86px}
     <button type="button" class="weekbox on" data-weeks="12">12 weeks<small id="weekAmt12"></small></button>
    </div>
   </div>
+  <label>Pay by</label>
+  <div class="paymethods" role="group" aria-label="Payment method">
+   <button type="button" class="paybox" data-pay="card">💳 Card<small>pay on system</small></button>
+   <button type="button" class="paybox" data-pay="cash">💵 Cash<small>driver collect cash</small></button>
+   <button type="button" class="paybox" data-pay="paynow">📱 PayNow<small>pay on system</small></button>
+  </div>
+  <div id="payNote" class="note">Please choose Card, Cash or PayNow.</div>
   <label for="buyQty">Quantity</label>
   <input id="buyQty" type="number" min="1" max="99" value="1" inputmode="numeric">
   <label for="buyName">Your name</label>
@@ -100,7 +114,7 @@ body{padding-bottom:86px}
 </div>
 <script>
 const LIQ=/liquor|whisky|whiskey|wine|gin|vodka|tequila|rum|brandy|cognac|champagne|beer|spirits|liqueur|mezcal|aperitif|amaro|grappa|port|sherry/i;
-let items=[],cat='All',currentList=[],buyItem=null,buyMode='full',buyWeeks=12,buySent=false;
+let items=[],cat='All',currentList=[],buyItem=null,buyMode='full',buyWeeks=12,buySent=false,buyPay='';
 let cart=[];try{cart=JSON.parse(localStorage.getItem('paylaterLiquorCart')||'[]');if(!Array.isArray(cart))cart=[];}catch(e){cart=[];}
 function saveCart(){try{localStorage.setItem('paylaterLiquorCart',JSON.stringify(cart));}catch(e){}renderCart();}
 function cartTotals(){const n=cart.reduce((s,x)=>s+x.qty,0),t=cart.reduce((s,x)=>s+x.qty*Number(x.price||0),0);return{n,t};}
@@ -168,14 +182,29 @@ function updateBuyPrice(){
  document.getElementById('buyTotalAmount').textContent='Total S$'+total.toFixed(2);
  document.getElementById('buyTotalDetail').textContent=detail;
 }
+const PAY_LABEL={card:'Card',cash:'Cash',paynow:'PayNow'};
+function payNoteText(){
+ if(buyPay==='cash')return '💵 Cash: driver will collect cash from you on delivery. Please prepare exact amount.';
+ if(buyPay==='card')return '💳 Card: pay on our PayLater system. No payment taken now — supplier confirms stock/price first, then payment on system. Driver will not collect cash.';
+ if(buyPay==='paynow')return '📱 PayNow: pay on our PayLater system. No payment taken now — supplier confirms stock/price first, then payment on system. Driver will not collect cash.';
+ return 'Please choose Card, Cash or PayNow.';
+}
+function setPay(m){
+ buyPay=m;
+ document.querySelectorAll('.paybox').forEach(b=>b.classList.toggle('on',b.dataset.pay===buyPay));
+ document.getElementById('payNote').textContent=payNoteText();
+ buyReady();
+}
 function buyReady(){
  const has=buyMode==='cart'?cart.length>0:!!buyItem;
  const qtyOk=buyMode==='cart'||Number(document.getElementById('buyQty').value)>=1;
- const ok=!buySent&&has&&qtyOk&&document.getElementById('buyAge').checked&&document.getElementById('buyName').value.trim()&&document.getElementById('buyPhone').value.trim().length>=8&&document.getElementById('buyAddress').value.trim()&&/^\d{6}$/.test(document.getElementById('buyPostal').value.trim());
+ const ok=!buySent&&has&&qtyOk&&!!buyPay&&document.getElementById('buyAge').checked&&document.getElementById('buyName').value.trim()&&document.getElementById('buyPhone').value.trim().length>=8&&document.getElementById('buyAddress').value.trim()&&/^\d{6}$/.test(document.getElementById('buyPostal').value.trim());
  document.getElementById('buySend').disabled=!ok;
 }
 function openBuy(p,mode){
- buyMode=mode||'full';buyWeeks=12;
+ buyMode=mode||'full';buyWeeks=12;buyPay='';
+ document.querySelectorAll('.paybox').forEach(b=>b.classList.remove('on'));
+ document.getElementById('payNote').textContent=payNoteText();
  document.getElementById('buyWeeksWrap').style.display=(buyMode==='bnpl'||buyMode==='cart')?'':'none';
  const qtyWrap=document.getElementById('buyQty');qtyWrap.previousElementSibling.style.display=buyMode==='cart'?'none':'';qtyWrap.style.display=buyMode==='cart'?'none':'';
  if(buyMode==='cart'){
@@ -206,6 +235,7 @@ function closeBuy(){document.getElementById('buyModal').classList.remove('open')
 ['buyQty','buyName','buyPhone','buyAddress','buyPostal','buyUnit','buyAge'].forEach(id=>document.getElementById(id).addEventListener('input',buyReady));
 document.getElementById('buyQty').addEventListener('input',updateBuyPrice);
 document.querySelectorAll('.weekbox').forEach(b=>b.onclick=()=>{buyWeeks=Number(b.dataset.weeks)||12;updateBuyPrice();});
+document.querySelectorAll('.paybox').forEach(b=>b.onclick=()=>setPay(b.dataset.pay));
 document.getElementById('buyAge').addEventListener('change',buyReady);
 document.getElementById('buyCancel').onclick=closeBuy;
 document.getElementById('buyModal').addEventListener('click',e=>{if(e.target.id==='buyModal')closeBuy();});
@@ -235,10 +265,12 @@ document.getElementById('buySend').onclick=async()=>{
    lines=['I want to pay now (no instalment, full price):',buyItem.name,'Quantity: '+qty,'Full listed price: S$'+total.toFixed(2)];
   }
  }
+ lines.push('Payment method: '+(PAY_LABEL[buyPay]||buyPay)+(buyPay==='cash'?' — driver to collect cash on delivery':' — pay on PayLater system, driver do not collect cash'));
  const body=['Hi SG ROCK MART / PayLater SG,','',...lines,'','This is an order enquiry only, no payment taken. Please confirm stock and final price before order/payment.','I confirm I am 18 years old or above. Age check on delivery.','','Name: '+document.getElementById('buyName').value.trim(),'Mobile: '+document.getElementById('buyPhone').value.trim(),'Delivery address: '+document.getElementById('buyAddress').value.trim(),'Postal code: '+document.getElementById('buyPostal').value.trim(),'Unit / Level: '+(document.getElementById('buyUnit').value.trim()||'-')].join('\n');
  const payload={
   mode:buyMode,
   weeks:buyMode==='full'?null:buyWeeks,
+  paymentMethod:buyPay,
   items,
   name:document.getElementById('buyName').value.trim(),
   mobile:document.getElementById('buyPhone').value.trim(),
@@ -255,7 +287,7 @@ document.getElementById('buySend').onclick=async()=>{
   if(r.ok&&j.saved){
    const ids=(j.orders||[]).map(o=>o.orderId).filter(Boolean).join(', ');
    result.style.color='#0a7a3d';
-   result.textContent='✅ Order sent'+(ids?' ('+ids+')':'')+' — supplier notified. No payment taken now; supplier will confirm stock and final price with you. 🔞 Age check on delivery.';
+   result.textContent='✅ Order sent'+(ids?' ('+ids+')':'')+' — supplier notified. Payment: '+(PAY_LABEL[buyPay]||buyPay)+(buyPay==='cash'?' — driver will collect cash on delivery.':' — pay on our system after supplier confirms; driver will not collect cash.')+' No payment taken now. 🔞 Age check on delivery.';
    buySent=true;btn.textContent='Order sent ✓';
    document.getElementById('buyCancel').textContent='Close';
    if(buyMode==='cart'){cart=[];saveCart();}

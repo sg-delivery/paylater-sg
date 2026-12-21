@@ -53,6 +53,97 @@ function notifyNewOrders(n){
     }
   }catch(e){}
 }
+
+
+// Payment method + printable delivery note (2026-12-21, Jayson):
+// Cash = driver collects cash; Card/PayNow = pay on PayLater system,
+// driver must not collect cash. Print gives customer a paper to sign.
+function escHtml(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function payLabel(o){return o.paymentMethod==='cash'?'Cash':o.paymentMethod==='card'?'Card':o.paymentMethod==='paynow'?'PayNow':'Not stated (old order)'}
+function payInstruction(o){
+  if(o.paymentMethod==='cash')return '💵 CASH — driver to COLLECT '+money(o.total)+' cash from customer on delivery.';
+  if(o.paymentMethod==='card'||o.paymentMethod==='paynow')return (o.paymentMethod==='card'?'💳 CARD':'📱 PAYNOW')+' — customer pays on PayLater system. Driver DO NOT collect cash. Check payment confirmed in system before handing over.';
+  return 'Payment method not stated (old order) — confirm with customer before delivery.';
+}
+function printOrder(o){
+  var c=o.customer||{};
+  var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'');
+  var rows=(o.items&&o.items.length)?o.items.map(function(it){
+    return '<tr><td>'+escHtml(it.name)+'</td><td class="r">'+escHtml(it.qty)+'</td><td class="r">'+money(it.unitPrice)+'</td><td class="r">'+money(it.lineTotal)+'</td></tr>';
+  }).join(''):'<tr><td>'+escHtml(o.product||'Liquor order')+'</td><td class="r">'+escHtml(o.bottles||1)+'</td><td class="r"></td><td class="r">'+money(o.total)+'</td></tr>';
+  var plan=(o.mode==='bnpl'||o.mode==='cart')&&o.weeks
+    ? 'Buy now pay later: '+money(o.weeklyAmount)+' / week × '+o.weeks+' weeks (0% interest)'
+    : 'Pay now, no instalment';
+  var html='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Delivery Note '+(o.orderId||'')+'</title>'
+    +'<style>body{font-family:Arial,sans-serif;color:#111;margin:28px;max-width:720px}h1{margin:0;font-size:24px}'
+    +'.shop{font-size:18px;font-weight:bold}.muted{color:#555}table{width:100%;border-collapse:collapse;margin:16px 0}'
+    +'th,td{border:1px solid #999;padding:8px;text-align:left}td.r,th.r{text-align:right}'
+    +'.total{font-size:20px;font-weight:bold;text-align:right;margin:10px 0}'
+    +'.pay{border:3px solid #111;padding:12px;font-size:17px;font-weight:bold;margin:16px 0}'
+    +'.age{border:2px solid #c0392b;color:#900;padding:12px;font-weight:bold;margin:16px 0}'
+    +'.sign{display:flex;gap:40px;margin-top:44px}.sign div{flex:1}.line{border-bottom:1px solid #111;height:34px}'
+    +'@media print{button{display:none}}</style></head><body>'
+    +'<div class="shop">'+escHtml(o.supplierName||'PayLater SG supplier')+'</div>'
+    +'<h1>Delivery Note / Invoice</h1>'
+    +'<p class="muted">Order: <b>'+escHtml(o.orderId||'')+'</b> · '+escHtml(orderWhen(o.created_at))
+    +' · Status: '+escHtml(String(o.status||'').toUpperCase())+'</p>'
+    +'<p><b>Customer:</b> '+escHtml(c.name||'')+'<br><b>Mobile:</b> '+escHtml(c.mobile||'')
+    +'<br><b>Deliver to:</b> '+escHtml(addr)+'</p>'
+    +'<table><tr><th>Item</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Amount</th></tr>'+rows+'</table>'
+    +'<div class="total">Total: '+money(o.total)+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':'')+'</div>'
+    +'<p>'+escHtml(plan)+'</p>'
+    +'<div class="pay">Payment method: '+escHtml(payLabel(o))+'<br>'+escHtml(payInstruction(o))+'</div>'
+    +'<div class="age">🔞 18+ ONLY — driver must check recipient age / ID before handing over. Do not hand over if under 18.<br><br>'
+    +'☐ ID checked — recipient is 18 years old or above &nbsp;&nbsp; ID type / last 4: ______________</div>'
+    +'<p>☐ Goods received in good condition &nbsp;&nbsp; ☐ Payment collected / confirmed (cash amount if cash: '+money(o.total)+')</p>'
+    +'<div class="sign"><div><div class="line"></div>Customer signature<br><br>Name: ____________________<br><br>Date / time: ____________________</div>'
+    +'<div><div class="line"></div>Driver signature<br><br>Name: ____________________<br><br>Date / time: ____________________</div></div>'
+    +'<p class="muted">PayLater SG order enquiry — stock and final price confirmed by supplier before delivery.</p>'
+    +'<script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script>'
+    +'</body></html>';
+  var w=window.open('','_blank');
+  if(!w){show('Print window blocked. Allow pop-ups for this site, then tap Print again.');return}
+  w.document.open();w.document.write(html);w.document.close();
+}
+function printBtn(o,d){
+  if(o.status==='cancelled')return;
+  var b=document.createElement('button');b.type='button';b.className='ghost';
+  b.textContent='🖨️ Print delivery note';
+  b.onclick=function(){printOrder(o)};
+  d.appendChild(b);
+}
+
+function deliveryText(o){
+  var c=o.customer||{};
+  var items=(o.items&&o.items.length)?o.items.map(function(it){return it.name+' x '+it.qty}).join(', '):(o.product||'Liquor order');
+  var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'');
+  return 'SG Delivery booking — PayLater order '+(o.orderId||'')+'\n'
+    +'Item: '+items+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':'')+'\n'
+    +'Recipient: '+(c.name||'')+'\n'
+    +'Recipient mobile: '+(c.mobile||'')+'\n'
+    +'Drop-off address: '+addr+'\n'
+    +'Payment: '+payLabel(o)+' — '+payInstruction(o)+'\n'
+    +'Note: 🔞 18+ only — check recipient age / ID on delivery. Do not hand over if under 18.';
+}
+async function bookDelivery(o){
+  var text=deliveryText(o);
+  var w=window.open('https://sg-delivery-customer.onrender.com','_blank');
+  var copied=false;
+  try{await navigator.clipboard.writeText(text);copied=true}catch(e){
+    try{var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+      document.body.appendChild(ta);ta.select();copied=document.execCommand('copy');document.body.removeChild(ta)}catch(e2){}
+  }
+  if(copied)show('✅ Delivery details copied — paste into SG Delivery booking (recipient, address, item note). Fill in your pickup address there.',1);
+  else show('SG Delivery opened. Copy these details into the booking: '+text);
+  if(!w)show('✅ Delivery details copied. Open SG Delivery: https://sg-delivery-customer.onrender.com and paste into booking.',1);
+}
+function bookDeliveryBtn(o,d){
+  if(o.status!=='confirmed')return;
+  var b=document.createElement('button');b.type='button';b.textContent='🚚 Book delivery with SG Delivery';
+  b.style.background='#e65100';b.style.display='block';b.style.width='100%';
+  b.onclick=function(){bookDelivery(o)};
+  d.appendChild(b);
+}
 async function loadOrders(){
   var box=el('orders');if(!box||!token)return;
   try{
@@ -86,6 +177,7 @@ async function loadOrders(){
       if(o.mode==='bnpl'||o.mode==='cart'){
         if(o.weeks)lines.push('Buy now pay later: '+money(o.weeklyAmount)+' / week × '+o.weeks+' weeks');
       }else if(o.mode==='full'){lines.push('Pay now, no instalment')}
+      lines.push('Payment: '+payLabel(o)+' — '+payInstruction(o));
       lines.push('Company commission (10%): '+money(o.commissionAmount)+' · You receive (90%): '+money(o.supplierPayout));
       var c=o.customer||{};
       if(c.name)lines.push('Customer: '+c.name);
@@ -107,6 +199,8 @@ async function loadOrders(){
       }
       if(o.status==='new')statusBtn('Mark seen','seen',true);
       if(o.status==='new'||o.status==='seen'){statusBtn('Confirm order','confirmed',false);statusBtn('Cancel','cancelled',true)}
+      printBtn(o,d);
+      bookDeliveryBtn(o,d);
       box.appendChild(d);
     });
   }catch(e){if(token)box.textContent='Orders unavailable right now. Tap Refresh orders.'}
