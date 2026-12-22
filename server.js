@@ -748,6 +748,18 @@ async function handleLiquorOrder(req, res, body) {
       group.bottles += qty;
       bySupplier.set(row.supplier_id, group);
     }
+    // MOQ (2026-12-22, Jayson): liquor minimum order S$200,
+    // free delivery on orders S$200 and above. Server checks the
+    // database-priced total; client total is never trusted.
+    const grandTotalCents = [...bySupplier.values()].reduce((sum, g) => sum + g.totalCents, 0);
+    if (grandTotalCents < 20000) {
+      sendJson(res, 400, {
+        error: 'Minimum order is S$200. Please add S$' + ((20000 - grandTotalCents) / 100).toFixed(2) + ' more. Free delivery on orders S$200 and above.',
+        saved: false, minimumOrder: 200, freeDeliveryFrom: 200,
+        orderTotal: grandTotalCents / 100, needMore: (20000 - grandTotalCents) / 100,
+      });
+      return;
+    }
     const now = new Date().toISOString();
     const records = [...bySupplier.values()].map((g) => {
       const total = g.totalCents / 100;
@@ -763,6 +775,8 @@ async function handleLiquorOrder(req, res, body) {
           items: g.items, qty: g.bottles, bottles: g.bottles,
           price: total, total,
           mode, weeks, paymentMethod, paymentNote,
+          minimumOrder: 200, freeDelivery: true, freeDeliveryFrom: 200,
+          deliveryNote: 'Free delivery — order S$200 and above.',
           weeklyAmount: weeks ? Math.round(g.totalCents / weeks) / 100 : null,
           commissionRate: split.commissionRate,
           commissionAmount: split.commissionAmount,
@@ -786,6 +800,7 @@ async function handleLiquorOrder(req, res, body) {
         total: r.data.total, bottles: r.data.bottles, status: r.data.status,
         mode: r.data.mode, weeks: r.data.weeks, weeklyAmount: r.data.weeklyAmount,
         paymentMethod: r.data.paymentMethod || '', paymentNote: r.data.paymentNote || '',
+        minimumOrder: 200, freeDelivery: true, freeDeliveryFrom: 200,
       })),
     });
   } catch (e) {
@@ -1053,7 +1068,7 @@ async function handleSupplier(req, res, pathname, body) {
         let walletReady = false;
         try { await sb(SUPPLIERS + '?select=bank_name,bank_account_holder,bank_account_number&limit=1', 'GET'); walletReady = ordersReady; }
         catch (e) { walletReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, orderItemPhotos: true, supplierProfile: true, profileReady });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, liquorMinimumOrder: 200, liquorFreeDeliveryFrom: 200, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, orderItemPhotos: true, supplierProfile: true, profileReady });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
