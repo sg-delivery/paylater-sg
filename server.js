@@ -328,7 +328,7 @@ async function handleRecords(payload) {
         data = Object.assign({}, value);
         ['isSupplierProduct', 'commissionVerified', 'commissionRate', 'commissionAmount',
          'supplierPayout', 'supplierPayoutGross', 'deliveryFare', 'supplierId', 'supplierName', 'productId', 'product', 'price',
-         'payoutStatus', 'image', 'category', 'brand', 'items'].forEach((k) => {
+         'payoutStatus', 'image', 'category', 'brand', 'items', 'paymentMethod', 'paymentNote', 'paymentStatus', 'paidAt', 'hitpayPaymentRequestId', 'hitpayPaymentId', 'hitpayReference', 'refundStatus', 'refundId', 'refundAmount', 'refundedAt'].forEach((k) => {
           if (k in old) data[k] = old[k]; else delete data[k];
         });
       } else {
@@ -660,6 +660,187 @@ async function supplierShopItems() {
 // Until Jayson runs the supplier-orders SQL, POST returns
 // setupPending and liquor.html falls back to the email enquiry.
 const SUPPLIER_ORDERS = 'paylater_supplier_orders';
+// --- HitPay card payment + auto refund (2026-12-22, Jayson) ---
+// Card = customer pays the FULL order total now on HitPay hosted
+// checkout (even on a BNPL-mode enquiry: weekly card collection is not
+// built, so card never pretends to be instalments). The order is NOT
+// paid until this server verifies with HitPay itself (webhook and/or
+// return check both re-GET the payment request and match amount +
+// reference). No key in Render env (HITPAY_API_KEY) = card honestly
+// not ready, no order saved, no fake paid. Supplier cancelling a
+// PAID card order refunds that order's total to the customer card via
+// POST /v1/refund first (stable Idempotency-Key per order, so a retry
+// cannot refund twice); if the refund fails the order is NOT cancelled.
+function hitpayKey() {
+  return (process.env.HITPAY_API_KEY || process.env.HITPAY_BUSINESS_API_KEY || '').trim();
+}
+function hitpayBase() {
+  return (process.env.HITPAY_API_BASE || 'https://api.hit-pay.com/v1').replace(/\/$/, '');
+}
+async function hitpayRequest(method, pathname, opts) {
+  const o = opts || {};
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const headers = { 'X-BUSINESS-API-KEY': hitpayKey(), 'X-Requested-With': 'XMLHttpRequest' };
+    let body;
+    if (o.form) { headers['Content-Type'] = 'application/x-www-form-urlencoded'; body = o.form.toString(); }
+    else if (o.json) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(o.json); }
+    Object.assign(headers, o.headers || {});
+    const r = await fetch(hitpayBase() + pathname, { method, headers, body, signal: ctl.signal });
+    const text = await r.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch (e) {}
+    return { status: r.status, data: json };
+  } finally { clearTimeout(timer); }
+}
+function hitpayPaymentIdFrom(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  const direct = obj.payment_id || obj.paymentId || '';
+  if (direct) return String(direct);
+  const arr = obj.payments || obj.charges || [];
+  if (Array.isArray(arr)) {
+    for (const x of arr) {
+      const id = x && (x.id || x.payment_id);
+      if (id) return String(id);
+    }
+  }
+  if (obj.payment && obj.payment.id) return String(obj.payment.id);
+  return '';
+}
+async function patchOrderData(id, data) {
+  const upd = await sb(SUPPLIER_ORDERS + '?id=eq.' + encodeURIComponent(id), 'PATCH', { data });
+  if (!upd || !upd[0]) throw new Error('Order not found.');
+  return upd[0];
+}
+// Refund one paid card order in full. Idempotent: already-refunded is a
+// no-op, and the Idempotency-Key is stable per order so HitPay itself
+// dedupes a retry. Throws on failure (caller must not cancel then).
+async function refundPaidCardOrder(row) {
+  const d = Object.assign({}, row.data || {});
+  if (d.refundStatus === 'succeeded' || d.paymentStatus === 'refunded') {
+    return { duplicate: true, data: d };
+  }
+  if (d.paymentMethod !== 'card' || d.paymentStatus !== 'paid') {
+    return { duplicate: false, notPaid: true, data: d };
+  }
+  if (!hitpayKey()) throw new Error('HitPay key is not set in Render (HITPAY_API_KEY), so the card refund cannot run.');
+  let paymentId = String(d.hitpayPaymentId || '');
+  if (!paymentId && d.hitpayPaymentRequestId) {
+    const check = await hitpayRequest('GET', '/payment-requests/' + encodeURIComponent(d.hitpayPaymentRequestId));
+    if (check.status >= 200 && check.status < 300) paymentId = hitpayPaymentIdFrom(check.data);
+  }
+  if (!paymentId) throw new Error('HitPay payment id is missing for this order, so auto refund cannot run. Refund manually in HitPay dashboard.');
+  const amount = Math.round(Number(d.total || d.price || 0) * 100) / 100;
+  if (!(amount > 0)) throw new Error('Refund amount is missing for this order.');
+  const r = await hitpayRequest('POST', '/refund', {
+    json: { amount, payment_id: paymentId },
+    headers: { 'Idempotency-Key': 'paylater-liquor-refund-' + row.id },
+  });
+  if (r.status < 200 || r.status >= 300 || !r.data) {
+    const msg = (r.data && (r.data.message || r.data.error)) || ('HitPay refund failed (' + r.status + ')');
+    throw new Error(msg);
+  }
+  const rStatus = String(r.data.status || 'succeeded').toLowerCase();
+  const done = ['succeeded', 'success', 'completed', 'refunded'].includes(rStatus);
+  d.hitpayPaymentId = paymentId;
+  d.refundId = String(r.data.id || '');
+  d.refundAmount = amount;
+  d.refundStatus = done ? 'succeeded' : rStatus;
+  d.refundedAt = new Date().toISOString();
+  d.paymentStatus = done ? 'refunded' : 'refund_pending';
+  d.paymentNote = done
+    ? 'Card REFUNDED via HitPay — S$' + amount.toFixed(2) + ' back to customer card. Driver do not collect cash.'
+    : 'Card refund sent to HitPay (status: ' + rStatus + ') — S$' + amount.toFixed(2) + ' back to customer card. Driver do not collect cash.';
+  const saved = await patchOrderData(row.id, d);
+  return { duplicate: false, refundStatus: d.refundStatus, refundAmount: amount, data: saved.data };
+}
+// Verify a HitPay payment with HitPay itself and mark its order(s)
+// paid. Used by the webhook and by the customer return check; the
+// redirect/webhook payload alone is never trusted. Amount + reference
+// must match the saved orders exactly. Safe to call repeatedly.
+async function confirmHitpayPayment(ref, webhookPaymentId) {
+  const key = cleanText(ref, 120);
+  if (!key) { const e = new Error('Payment reference is required.'); e.status = 400; throw e; }
+  let rows = await sb(SUPPLIER_ORDERS + '?select=id,data,created_at&data->>hitpayReference=eq.' + encodeURIComponent(key), 'GET');
+  if (!rows || !rows.length) {
+    rows = await sb(SUPPLIER_ORDERS + '?select=id,data,created_at&data->>hitpayPaymentRequestId=eq.' + encodeURIComponent(key), 'GET');
+  }
+  if (!rows || !rows.length) { const e = new Error('Payment order not found.'); e.status = 404; throw e; }
+  const first = rows[0].data || {};
+  const requestId = String(first.hitpayPaymentRequestId || '');
+  const summary = (list) => list.map((r) => ({
+    orderId: r.data.orderId || '', status: r.data.status || '',
+    paymentStatus: r.data.paymentStatus || '', refundStatus: r.data.refundStatus || '',
+  }));
+  if (rows.every((r) => ['paid', 'refunded', 'refund_pending'].includes(r.data.paymentStatus))) {
+    return { paid: true, duplicate: true, paymentStatus: first.paymentStatus, orders: summary(rows) };
+  }
+  if (!hitpayKey()) { const e = new Error('Card payment is not ready: HitPay key is not set in Render yet.'); e.status = 503; throw e; }
+  if (!requestId) { const e = new Error('HitPay payment request is missing for this order.'); e.status = 409; throw e; }
+  const check = await hitpayRequest('GET', '/payment-requests/' + encodeURIComponent(requestId));
+  if (check.status < 200 || check.status >= 300 || !check.data) {
+    const e = new Error('Could not verify payment with HitPay just now. Please try again.'); e.status = 502; throw e;
+  }
+  const hpStatus = String(check.data.status || '').toLowerCase();
+  if (hpStatus !== 'completed') {
+    return { paid: false, paymentStatus: 'pending_payment', hitpayStatus: hpStatus || 'pending', orders: summary(rows) };
+  }
+  const expectedCents = rows.reduce((sum, r) => sum + Math.round(Number(r.data.total || r.data.price || 0) * 100), 0);
+  const paidCents = Math.round(Number(check.data.amount) * 100);
+  if (!Number.isFinite(paidCents) || paidCents !== expectedCents) {
+    const e = new Error('HitPay amount does not match this order, so it is not marked paid.'); e.status = 409; throw e;
+  }
+  const hpRef = String(check.data.reference_number || '');
+  if (hpRef && hpRef !== String(first.hitpayReference || '')) {
+    const e = new Error('HitPay reference does not match this order, so it is not marked paid.'); e.status = 409; throw e;
+  }
+  const paymentId = hitpayPaymentIdFrom(check.data) || String(webhookPaymentId || '');
+  const out = [];
+  for (const row of rows) {
+    let d = Object.assign({}, row.data, {
+      paymentStatus: 'paid', paidAt: new Date().toISOString(),
+      hitpayPaymentId: paymentId || row.data.hitpayPaymentId || '',
+      paymentNote: 'Card PAID via HitPay — driver DO NOT collect cash.',
+    });
+    let saved = await patchOrderData(row.id, d);
+    // Paid after supplier already cancelled: refund straight back.
+    if (saved.data.status === 'cancelled') {
+      try { const rf = await refundPaidCardOrder(saved); saved = { id: row.id, data: rf.data }; }
+      catch (e) {
+        d = Object.assign({}, saved.data, { refundStatus: 'refund_failed', refundError: cleanText(e.message, 200) });
+        saved = await patchOrderData(row.id, d);
+      }
+    }
+    out.push(saved);
+  }
+  return { paid: true, duplicate: false, paymentStatus: out[0].data.paymentStatus, orders: summary(out) };
+}
+async function handleHitpayWebhook(req, res, raw) {
+  try {
+    const salt = (process.env.HITPAY_WEBHOOK_SALT || '').trim();
+    if (salt) {
+      const given = String(req.headers['hitpay-signature'] || '');
+      const expect = crypto.createHmac('sha256', salt).update(raw).digest('hex');
+      const a = Buffer.from(given); const b = Buffer.from(expect);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        sendJson(res, 401, { error: 'Invalid webhook signature.' }); return;
+      }
+    }
+    let payload = {};
+    try { payload = JSON.parse(raw.toString('utf8') || '{}'); }
+    catch (e) { payload = Object.fromEntries(new URLSearchParams(raw.toString('utf8'))); }
+    const ref = payload.reference_number || payload.reference || payload.payment_request_id || '';
+    const status = String(payload.status || '').toLowerCase();
+    if (!ref || (status && status !== 'completed')) { sendJson(res, 200, { ok: true, ignored: true }); return; }
+    const result = await confirmHitpayPayment(ref, payload.payment_id || hitpayPaymentIdFrom(payload));
+    sendJson(res, 200, Object.assign({ ok: true }, result));
+  } catch (e) {
+    sendJson(res, e.status && e.status >= 400 && e.status < 600 ? e.status : 502,
+      { error: e.message || 'Webhook failed' });
+  }
+}
+
 function liquorOrderId() {
   const d = new Date();
   const ymd = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
@@ -704,8 +885,16 @@ async function handleLiquorOrder(req, res, body) {
     }
     const paymentNote = paymentMethod === 'cash'
       ? 'Cash — driver to collect cash from customer on delivery.'
-      : (paymentMethod === 'card' ? 'Card' : 'PayNow') +
-        ' — pay on PayLater system; driver do not collect cash. Confirm payment in system before handing over.';
+      : paymentMethod === 'card'
+        ? 'Card — customer pays full total now by HitPay hosted checkout; driver do not collect cash. NOT paid until HitPay confirms.'
+        : 'PayNow — pay on PayLater system; driver do not collect cash. Confirm payment in system before handing over.';
+    if (paymentMethod === 'card' && !hitpayKey()) {
+      sendJson(res, 503, {
+        error: 'Card payment is not ready yet (HitPay not connected on server). No payment taken and order not saved — please choose Cash, or try again later.',
+        saved: false, cardNotReady: true, paymentStatus: 'not_ready',
+      });
+      return;
+    }
     const customer = {
       name: cleanText(body.name, 80),
       mobile: cleanText(body.mobile, 20),
@@ -761,14 +950,21 @@ async function handleLiquorOrder(req, res, body) {
       return;
     }
     const now = new Date().toISOString();
-    const records = [...bySupplier.values()].map((g) => {
+    const groupList = [...bySupplier.values()];
+    const groupOrderIds = groupList.map(() => liquorOrderId());
+    const hitpayReference = paymentMethod === 'card' ? groupOrderIds[0] : '';
+    const records = groupList.map((g, gi) => {
       const total = g.totalCents / 100;
       const split = commissionSplit(total);
       const first = g.items[0];
       return {
         data: {
           type: 'liquor_enquiry', source: 'liquor', status: 'new',
-          orderId: liquorOrderId(),
+          orderId: groupOrderIds[gi],
+          paymentStatus: paymentMethod === 'card' ? 'pending_payment'
+            : paymentMethod === 'cash' ? 'cash_on_delivery' : 'not_collected',
+          hitpayReference, hitpayPaymentRequestId: '', hitpayPaymentId: '',
+          refundStatus: '', refundId: '', refundAmount: 0,
           supplierId: g.supplierId, supplierName: g.supplierName,
           isSupplierProduct: true, commissionVerified: true,
           product: g.items.length === 1 ? first.name : first.name + ' + ' + (g.items.length - 1) + ' more',
@@ -792,14 +988,59 @@ async function handleLiquorOrder(req, res, body) {
         },
       };
     });
-    const created = await sb(SUPPLIER_ORDERS, 'POST', records);
+    let created = await sb(SUPPLIER_ORDERS, 'POST', records);
+    let checkoutUrl = '';
+    if (paymentMethod === 'card') {
+      const base = (process.env.PUBLIC_BASE_URL || process.env.APP_BASE_URL ||
+        req.headers.origin || ('https://' + (req.headers.host || 'paylater-sg.onrender.com'))).replace(/\/$/, '');
+      const form = new URLSearchParams();
+      form.set('amount', (grandTotalCents / 100).toFixed(2));
+      form.set('currency', 'SGD');
+      form.append('payment_methods[]', 'card');
+      form.set('reference_number', hitpayReference);
+      form.set('redirect_url', base + '/liquor.html?payment=' + encodeURIComponent(hitpayReference));
+      form.set('name', customer.name);
+      form.set('phone', customer.mobile);
+      form.set('purpose', 'PayLater SG liquor order ' + hitpayReference);
+      let hp = null;
+      try { hp = await hitpayRequest('POST', '/payment-requests', { form }); } catch (e) { hp = null; }
+      const hpId = hp && hp.data && hp.data.id ? String(hp.data.id) : '';
+      checkoutUrl = hp && hp.data && hp.data.url ? String(hp.data.url) : '';
+      if (!hp || hp.status < 200 || hp.status >= 300 || !hpId || !checkoutUrl) {
+        // Checkout never started: cancel the unpaid enquiry honestly
+        // instead of leaving a card order that looks payable/paid.
+        for (const r of (created || [])) {
+          try {
+            await patchOrderData(r.id, Object.assign({}, r.data, {
+              status: 'cancelled', paymentStatus: 'checkout_failed',
+              paymentNote: 'Card checkout could not start on HitPay — no payment taken, order cancelled.',
+            }));
+          } catch (e) {}
+        }
+        sendJson(res, 502, {
+          error: 'Card checkout could not start on HitPay. No payment taken — please try again, or choose Cash.',
+          saved: true, checkoutFailed: true, paymentStatus: 'checkout_failed',
+        });
+        return;
+      }
+      const patched = [];
+      for (const r of (created || [])) {
+        patched.push(await patchOrderData(r.id, Object.assign({}, r.data, {
+          hitpayPaymentRequestId: hpId,
+        })));
+      }
+      created = patched;
+    }
     sendJson(res, 200, {
       ok: true, saved: true, setupPending: false,
+      checkoutUrl: checkoutUrl || undefined,
+      paymentStatus: paymentMethod === 'card' ? 'pending_payment' : undefined,
       orders: (created || []).map((r) => ({
         id: r.id, orderId: r.data.orderId, supplierName: r.data.supplierName,
         total: r.data.total, bottles: r.data.bottles, status: r.data.status,
         mode: r.data.mode, weeks: r.data.weeks, weeklyAmount: r.data.weeklyAmount,
         paymentMethod: r.data.paymentMethod || '', paymentNote: r.data.paymentNote || '',
+        paymentStatus: r.data.paymentStatus || '',
         minimumOrder: 200, freeDelivery: true, freeDeliveryFrom: 200,
       })),
     });
@@ -832,6 +1073,9 @@ function publicSupplierOrder(r, productRows) {
     supplierAddress: d.supplierAddress || null,
     mode: d.mode || '', weeks: d.weeks || null,
     paymentMethod: d.paymentMethod || '', paymentNote: d.paymentNote || '',
+    paymentStatus: d.paymentStatus || '', paidAt: d.paidAt || '',
+    refundStatus: d.refundStatus || '', refundAmount: Number(d.refundAmount || 0),
+    refundedAt: d.refundedAt || '', hitpayReference: d.hitpayReference || '',
     weeklyAmount: d.weeklyAmount == null ? null : Number(d.weeklyAmount),
     commissionAmount: Number(d.commissionAmount || 0),
     deliveryFare: pay.deliveryFare,
@@ -900,7 +1144,8 @@ function computeWallet(orows) {
       continue;
     }
     if ((d.status || 'new') === 'new') newOrderCount += 1;
-    const countsAsSale = d.type !== 'liquor_enquiry' || d.status === 'confirmed';
+    const countsAsSale = d.type !== 'liquor_enquiry' || (d.status === 'confirmed' &&
+      (d.paymentMethod !== 'card' || d.paymentStatus === 'paid'));
     const pay = payoutBreakdown(d);
     if (countsAsSale) {
       countedOrders += 1;
@@ -1068,7 +1313,7 @@ async function handleSupplier(req, res, pathname, body) {
         let walletReady = false;
         try { await sb(SUPPLIERS + '?select=bank_name,bank_account_holder,bank_account_number&limit=1', 'GET'); walletReady = ordersReady; }
         catch (e) { walletReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, liquorMinimumOrder: 200, liquorFreeDeliveryFrom: 200, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, orderItemPhotos: true, supplierProfile: true, profileReady });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, liquorMinimumOrder: 200, liquorFreeDeliveryFrom: 200, hitpayCardReady: !!hitpayKey(), hitpayAutoRefund: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, orderItemPhotos: true, supplierProfile: true, profileReady });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
@@ -1301,6 +1546,30 @@ async function handleSupplier(req, res, pathname, body) {
       if (hasFare && finalStatus === 'cancelled') {
         throw new Error('Cancelled order cannot have a delivery fare.');
       }
+      if (hasStatus && status === 'confirmed' && row.data.paymentMethod === 'card'
+          && row.data.paymentStatus !== 'paid') {
+        sendJson(res, 409, { error: 'Card not paid yet — customer has not completed HitPay payment, so this order cannot be confirmed.' });
+        return;
+      }
+      let refundResult = null;
+      if (hasStatus && status === 'cancelled' && row.data.paymentMethod === 'card'
+          && row.data.paymentStatus === 'paid' && row.data.refundStatus !== 'succeeded') {
+        try {
+          refundResult = await refundPaidCardOrder(row);
+          row.data = refundResult.data;
+        } catch (e) {
+          const failed = Object.assign({}, row.data, {
+            refundStatus: 'refund_failed', refundError: cleanText(e.message, 200),
+          });
+          let savedFailed = row;
+          try { savedFailed = await patchOrderData(row.id, failed); } catch (e2) {}
+          sendJson(res, 502, {
+            error: 'Auto refund failed: ' + e.message + ' Order is NOT cancelled — tap Cancel again to retry the refund.',
+            refundFailed: true, order: publicSupplierOrder(savedFailed),
+          });
+          return;
+        }
+      }
       // Auto fare lock (2026-12-21, Jayson): once SG Delivery reports the
       // fare (Pay by Supplier), supplier cannot edit/delete it — book how
       // much, pay how much. Manual fare stays editable until auto lands.
@@ -1320,7 +1589,12 @@ async function handleSupplier(req, res, pathname, body) {
       }
       const upd = await sb(SUPPLIER_ORDERS + '?id=eq.' + encodeURIComponent(orderMatch[1]), 'PATCH', { data });
       if (!upd || !upd[0]) { sendJson(res, 404, { error: 'Order not found.' }); return; }
-      sendJson(res, 200, { order: publicSupplierOrder(upd[0]) });
+      sendJson(res, 200, {
+        order: publicSupplierOrder(upd[0]),
+        refunded: !!(refundResult && !refundResult.duplicate),
+        refundStatus: upd[0].data.refundStatus || '',
+        refundAmount: Number(upd[0].data.refundAmount || 0),
+      });
       return;
     }
     if (pathname === '/api/supplier/upload-photo' && req.method === 'POST') {
@@ -1453,6 +1727,28 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/liquor-orders/delivery-fare') {
     if (req.method !== 'POST') { sendJson(res, 405, { error: 'POST only' }); return; }
     readJsonBody(req, res, 16 * 1024, (body) => handleDeliveryFareReport(req, res, body));
+    return;
+  }
+  if (pathname === '/api/hitpay/webhook') {
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'POST only' }); return; }
+    let size = 0; const chunks = [];
+    req.on('data', (c) => { size += c.length; if (size > 64 * 1024) req.destroy(); else chunks.push(c); });
+    req.on('end', () => handleHitpayWebhook(req, res, Buffer.concat(chunks)));
+    req.on('error', () => { try { sendJson(res, 400, { error: 'Bad request' }); } catch (e) {} });
+    return;
+  }
+  if (pathname === '/api/liquor-orders/payment-status') {
+    if (req.method !== 'GET') { sendJson(res, 405, { error: 'GET only' }); return; }
+    const ip = req.socket.remoteAddress || 'unknown';
+    if (!rateLimit('payment-status:' + ip, 60, 3600 * 1000)) {
+      sendJson(res, 429, { error: 'Too many tries. Try again later.' }); return;
+    }
+    let ref = '';
+    try { ref = new URL(req.url, 'http://localhost').searchParams.get('reference') || ''; } catch (e) {}
+    confirmHitpayPayment(ref, '')
+      .then((r) => sendJson(res, 200, Object.assign({ ok: true }, r)))
+      .catch((e) => sendJson(res, e.status && e.status >= 400 && e.status < 600 ? e.status : 502,
+        { error: e.message || 'Could not check payment.' }));
     return;
   }
   if (pathname === '/api/liquor-orders') {

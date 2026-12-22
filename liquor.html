@@ -71,6 +71,7 @@ body{padding-bottom:86px}
 <header><a href="/">← Back to shop</a><h1>🍾 Liquor</h1><div class="sub">All liquor products · SG ROCK MART · Pay weekly, 0% interest</div></header>
 <div class="warn">🔞 18+ only. Age check on delivery. Price to confirm before order.<br>Minimum order S$200 · 🚚 Free delivery on orders S$200 and above.</div>
 <div class="bar"><input id="q" type="search" placeholder="Search whisky, wine, gin…"><span id="chips"></span></div>
+<div id="payReturn" class="warn" style="display:none"></div>
 <div id="count" class="msg">Loading liquor…</div>
 <main id="grid" class="grid"></main>
 <div id="cartBar"><div class="info" id="cartInfo"></div><button id="cartClear">Clear</button><button id="cartEnquiry">Enquiry</button></div>
@@ -82,7 +83,7 @@ body{padding-bottom:86px}
   <div id="buyTotalBox" class="totalbox"><div class="tlabel">Total</div><div class="tamount" id="buyTotalAmount">S$0.00</div><div class="tdetail" id="buyTotalDetail"></div></div>
   <div id="moqNote" class="under"></div>
   <div id="buyList" class="note"></div>
-  <p class="note" id="buyNote">This sends your order to the supplier (SG ROCK MART / PayLater SG) — the supplier is notified in their portal. No payment is taken now. Stock and final price will be confirmed with you before any order or payment. 🔞 18+ only — age check on delivery.</p>
+  <p class="note" id="buyNote">This sends your order to the supplier (SG ROCK MART / PayLater SG) — the supplier is notified in their portal. Card: you pay the full total next on HitPay secure checkout. Cash/PayNow: no payment taken now. Stock and final price to confirm. 🔞 18+ only — age check on delivery.</p>
   <div id="buyWeeksWrap" style="display:none">
    <label>Pay by</label>
    <div class="weeks" role="group" aria-label="Pay by weeks">
@@ -231,7 +232,7 @@ function updateBuyPrice(){
 const PAY_LABEL={card:'Card',cash:'Cash',paynow:'PayNow'};
 function payNoteText(){
  if(buyPay==='cash')return '💵 Cash: driver will collect cash from you on delivery. Please prepare exact amount.';
- if(buyPay==='card')return '💳 Card: pay on our PayLater system. No payment taken now — supplier confirms stock/price first, then payment on system. Driver will not collect cash.';
+ if(buyPay==='card')return '💳 Card: pay the FULL total now on HitPay secure checkout (next screen). Driver will not collect cash. If supplier cancels a paid order, full amount auto-refunds to your card.';
  if(buyPay==='paynow')return '📱 PayNow: pay on our PayLater system. No payment taken now — supplier confirms stock/price first, then payment on system. Driver will not collect cash.';
  return 'Please choose Card, Cash or PayNow.';
 }
@@ -331,6 +332,20 @@ document.getElementById('buySend').onclick=async()=>{
  try{
   const r=await fetch('/api/liquor-orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   const j=await r.json().catch(()=>({}));
+  if(j.cardNotReady||j.checkoutFailed){
+   result.style.color='#b00020';
+   result.textContent='⚠️ '+(j.error||'Card payment is not ready yet.');
+   btn.textContent='Send order';buyReady();
+   return;
+  }
+  if(r.ok&&j.saved&&j.checkoutUrl){
+   result.style.color='#0a7a3d';
+   result.textContent='✅ Order saved'+((j.orders||[])[0]?' ('+j.orders[0].orderId+')':'')+' — going to HitPay secure card checkout to pay full total…';
+   buySent=true;btn.textContent='Going to HitPay…';
+   if(buyMode==='cart'){cart=[];saveCart();}
+   location.href=j.checkoutUrl;
+   return;
+  }
   if(r.ok&&j.saved){
    const ids=(j.orders||[]).map(o=>o.orderId).filter(Boolean).join(', ');
    result.style.color='#0a7a3d';
@@ -361,6 +376,18 @@ document.getElementById('buySend').onclick=async()=>{
   setTimeout(()=>emailFallback(subject,body),900);
  }
 };
+(function(){
+ const ref=new URLSearchParams(location.search).get('payment');
+ if(!ref)return;
+ const box=document.getElementById('payReturn');box.style.display='';
+ box.textContent='Checking your card payment with HitPay…';
+ fetch('/api/liquor-orders/payment-status?reference='+encodeURIComponent(ref))
+  .then(r=>r.json()).then(j=>{
+   if(j.paid)box.textContent='✅ Card payment confirmed by HitPay. Supplier notified — driver will not collect cash. 🔞 Age check on delivery.';
+   else if(j.error)box.textContent='⚠️ '+j.error;
+   else box.textContent='⏳ Card payment not confirmed yet. If you already paid, wait a moment and refresh this page. Do not pay again.';
+  }).catch(()=>{box.textContent='⚠️ Could not check card payment. Refresh this page in a moment. Do not pay again.';});
+})();
 fetch('/api/supplier-products').then(r=>r.json()).then(d=>{
  items=(d.products||[]).filter(isLiquor);
  const cats=['All',...new Set(items.map(p=>p.category).filter(Boolean))];

@@ -167,7 +167,14 @@ function escHtml(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){r
 function payLabel(o){return o.paymentMethod==='cash'?'Cash':o.paymentMethod==='card'?'Card':o.paymentMethod==='paynow'?'PayNow':'Not stated (old order)'}
 function payInstruction(o){
   if(o.paymentMethod==='cash')return '💵 CASH — driver to COLLECT '+money(o.total)+' cash from customer on delivery.';
-  if(o.paymentMethod==='card'||o.paymentMethod==='paynow')return (o.paymentMethod==='card'?'💳 CARD':'📱 PAYNOW')+' — customer pays on PayLater system. Driver DO NOT collect cash. Check payment confirmed in system before handing over.';
+  if(o.paymentMethod==='card'){
+    if(o.refundStatus==='succeeded'||o.paymentStatus==='refunded')return '💳 CARD REFUNDED — '+money(o.refundAmount||o.total)+' auto-refunded to customer card via HitPay. Driver DO NOT collect cash.';
+    if(o.paymentStatus==='refund_pending')return '💳 CARD REFUND PENDING — HitPay is processing the refund to customer card. Driver DO NOT collect cash.';
+    if(o.refundStatus==='refund_failed')return '⚠️ CARD REFUND FAILED — tap Cancel again to retry auto refund. Driver DO NOT collect cash.';
+    if(o.paymentStatus==='paid')return '💳 CARD PAID via HitPay — driver DO NOT collect cash. Cancel = auto refund full amount to customer card.';
+    return '💳 CARD NOT PAID YET — customer has not completed HitPay payment. Do not confirm or hand over. Driver DO NOT collect cash.';
+  }
+  if(o.paymentMethod==='paynow')return '📱 PAYNOW — customer pays on PayLater system. Driver DO NOT collect cash. Check payment confirmed in system before handing over.';
   return 'Payment method not stated (old order) — confirm with customer before delivery.';
 }
 // Delivery fare deducted from supplier payout (2026-12-21, Jayson):
@@ -614,13 +621,19 @@ function renderOrders(){
       }
       function statusBtn(label,status,ghost){
         var b=document.createElement('button');if(ghost)b.className='ghost';b.type='button';b.textContent=label;
-        b.onclick=async function(){b.disabled=true;
-          try{await api('/api/supplier/orders/'+o.id,'PATCH',{status:status});show('Order '+status,1);loadOrders()}
-          catch(e){show(e.message);b.disabled=false}};
+        b.onclick=async function(){
+          if(status==='cancelled'&&o.paymentMethod==='card'&&o.paymentStatus==='paid'&&o.refundStatus!=='succeeded'){
+            if(!confirm('Cancel this order and auto-refund '+money(o.total)+' to the customer card via HitPay?'))return;
+          }
+          b.disabled=true;
+          try{var r=await api('/api/supplier/orders/'+o.id,'PATCH',{status:status});
+            show(r&&r.refunded?('Order cancelled — '+money(r.refundAmount)+' refunded to customer card'):('Order '+status),1);loadOrders()}
+          catch(e){show(e.message);b.disabled=false;loadOrders()}};
         d.appendChild(b);
       }
       if(o.status==='new')statusBtn('Mark seen','seen',true);
       if(o.status==='new'||o.status==='seen'){statusBtn('Confirm order','confirmed',false);statusBtn('Cancel','cancelled',true)}
+      if(o.status==='confirmed')statusBtn('Cancel order','cancelled',true);
       printBtn(o,d);
       bookDeliveryBtn(o,d);
       deliveryFareBox(o,d,null);
