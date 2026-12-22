@@ -260,38 +260,42 @@ function printItemThumb(it){
 }
 function printOrder(o){
   var c=o.customer||{};
-  var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' S('+c.postal+')':'');
+  var addr=(c.address||'')+(c.unit?', '+c.unit:'')+(c.postal?' SINGAPORE '+c.postal:'');
+  var supAddr=(o.supplierAddress&&o.supplierAddress.address)?o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' SINGAPORE '+o.supplierAddress.postal:''):'';
+  var contact=o.supplierContact||{};
+  var supContact=[o.supplierEmail||'',contact.officePhone?('Tel: '+contact.officePhone):'',contact.contactPersonName?('Attn: '+contact.contactPersonName+(contact.contactPersonPhone?' '+contact.contactPersonPhone:'')):''].filter(Boolean).join(' · ');
+  var invDate='';try{invDate=new Date(o.created_at).toLocaleDateString('en-SG',{day:'2-digit',month:'2-digit',year:'2-digit'}).replace(/\//g,'.')}catch(e){}
+  var isBnpl=(o.mode==='bnpl'||o.mode==='cart')&&o.weeks;
+  var plan=isBnpl?'Buy now pay later: '+money(o.weeklyAmount)+' / week × '+o.weeks+' weeks (0% interest)':'Pay now, no instalment';
+  var terms=isBnpl?o.weeks+' weekly instalments':'Pay now';
+  var due=isBnpl?'Weekly, as agreed':'On delivery';
   var rows=(o.items&&o.items.length)?o.items.map(function(it){
-    return '<tr><td class="ph">'+printItemThumb(it)+'</td><td>'+escHtml(it.name)+((it.category||it.brand)?'<br><span class="muted">'+escHtml([it.category,it.brand].filter(Boolean).join(' · '))+'</span>':'')+'</td><td class="r">'+escHtml(it.qty)+'</td><td class="r">'+money(it.unitPrice)+'</td><td class="r">'+money(it.lineTotal)+'</td></tr>';
-  }).join(''):'<tr><td class="ph">'+printItemThumb(o)+'</td><td>'+escHtml(o.product||'Liquor order')+'</td><td class="r">'+escHtml(o.bottles||1)+'</td><td class="r"></td><td class="r">'+money(o.total)+'</td></tr>';
-  var plan=(o.mode==='bnpl'||o.mode==='cart')&&o.weeks
-    ? 'Buy now pay later: '+money(o.weeklyAmount)+' / week × '+o.weeks+' weeks (0% interest)'
-    : 'Pay now, no instalment';
-  var html='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Delivery Note '+(o.orderId||'')+'</title>'
-    +'<style>body{font-family:Arial,sans-serif;color:#111;margin:28px;max-width:720px}h1{margin:0;font-size:24px}'
-    +'.shop{font-size:18px;font-weight:bold}.muted{color:#555}table{width:100%;border-collapse:collapse;margin:16px 0}'
-    +'th,td{border:1px solid #999;padding:8px;text-align:left;vertical-align:middle}td.r,th.r{text-align:right}'
-    +'td.ph{width:64px}.thumb{position:relative;width:56px;height:56px;border-radius:8px;overflow:hidden;background:#263238;color:#fff;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:bold;font-size:12px}'
-    +'.thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;background:#fff}'
-    +'.total{font-size:20px;font-weight:bold;text-align:right;margin:10px 0}'
-    +'.pay{border:3px solid #111;padding:12px;font-size:17px;font-weight:bold;margin:16px 0}'
-    +'.sign{display:flex;gap:40px;margin-top:44px}.sign div{flex:1}.line{border-bottom:1px solid #111;height:34px}'
-    +'@media print{button{display:none}}</style></head><body>'
-    +'<div class="shop">'+escHtml(o.supplierName||'PayLater SG supplier')+'</div>'
-    +(o.supplierAddress&&o.supplierAddress.address?'<p class="muted">'+escHtml(o.supplierAddress.address+(o.supplierAddress.unit?', '+o.supplierAddress.unit:'')+(o.supplierAddress.postal?' S('+o.supplierAddress.postal+')':''))+'</p>':'')
-    +'<h1>Delivery Note / Invoice</h1>'
-    +'<p class="muted">Order: <b>'+escHtml(o.orderId||'')+'</b> · '+escHtml(orderWhen(o.created_at))
-    +' · Status: '+escHtml(String(o.status||'').toUpperCase())+'</p>'
-    +'<p><b>Customer:</b> '+escHtml(c.name||'')+'<br><b>Mobile:</b> '+escHtml(c.mobile||'')
-    +'<br><b>Deliver to:</b> '+escHtml(addr)+'</p>'
-    +'<table><tr><th>Photo</th><th>Item</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Amount</th></tr>'+rows+'</table>'
-    +'<div class="total">Total: '+money(o.total)+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':'')+'</div>'
-    +'<p>'+escHtml(plan)+'</p>'
-    +'<div class="pay">Payment method: '+escHtml(payLabel(o))+'<br>'+escHtml(payInstruction(o))+'</div>'
-    +'<p>☐ Goods received in good condition &nbsp;&nbsp; ☐ Payment collected / confirmed (cash amount if cash: '+money(o.total)+')</p>'
-    +'<div class="sign"><div><div class="line"></div>Customer signature<br><br>Name: ____________________<br><br>Date / time: ____________________</div>'
-    +'<div><div class="line"></div>Driver signature<br><br>Name: ____________________<br><br>Date / time: ____________________</div></div>'
-    +'<p class="muted">PayLater SG order enquiry — stock and final price confirmed by supplier before delivery.</p>'
+    var unit=it.unitPrice!=null?it.unitPrice:(it.qty?Number(it.lineTotal||0)/Number(it.qty):0);
+    return '<tr><td class="ph">'+printItemThumb(it)+'</td><td class="desc"><b>'+escHtml(it.name||it.product||'Item')+'</b>'+((it.category||it.brand)?'<br><span class="muted">'+escHtml([it.category,it.brand].filter(Boolean).join(' · '))+'</span>':'')+'</td><td class="c">'+escHtml(it.qty||1)+'</td><td class="c">'+(o.bottles?'BOT':'PCS')+'</td><td class="r">'+money(unit)+'</td><td class="r">'+money(it.lineTotal)+'</td></tr>';
+  }).join(''):'<tr><td class="ph">'+printItemThumb(o)+'</td><td class="desc"><b>'+escHtml(o.product||'Order')+'</b></td><td class="c">'+escHtml(o.bottles||o.qty||1)+'</td><td class="c">'+(o.bottles?'BOT':'PCS')+'</td><td class="r">'+money(o.total)+'</td><td class="r">'+money(o.total)+'</td></tr>';
+  var html='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice '+(o.orderId||'')+'</title>'
+    +'<style>@page{size:A4;margin:14mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:13px;line-height:1.35}'
+    +'.head{display:flex;justify-content:space-between;gap:24px;border-bottom:3px solid #111;padding-bottom:12px}.shop{font-size:25px;font-weight:900;letter-spacing:.2px;text-transform:uppercase}.muted{color:#555}.small{font-size:11px}'
+    +'.inv{text-align:right;min-width:210px}.inv h1{margin:0;font-size:34px;line-height:1;text-transform:lowercase}.invno{font-size:15px;margin-top:5px}.invno b{font-size:17px}'
+    +'.parties{display:grid;grid-template-columns:1fr 1fr 190px;gap:0;border-bottom:1px solid #999}.party{padding:12px 14px 12px 58px;position:relative;min-height:92px}.party+.party{border-left:1px solid #bbb}.badge{position:absolute;left:10px;top:14px;width:36px;height:36px;border:2px solid #111;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:21px;font-weight:bold}.party .cap{position:absolute;left:10px;top:54px;width:36px;text-align:center;font-size:10px}.party b.name{text-transform:uppercase}.meta{padding:12px 0 12px 14px;border-left:1px solid #bbb;font-size:12px}.meta div{display:flex;justify-content:space-between;gap:8px}.meta span{color:#444}'
+    +'.dates{display:grid;grid-template-columns:1fr 1fr 1fr 1.2fr 1fr;background:#111;color:#fff;margin-top:0}.dates div{padding:7px 10px}.dates small{display:block;color:#ddd;font-size:10px;text-transform:uppercase}.dates b{font-size:14px}'
+    +'table.items{width:100%;border-collapse:collapse}table.items th{font-size:10px;text-transform:uppercase;text-align:left;padding:7px 8px;border-bottom:2px solid #111}table.items td{padding:8px;border-bottom:1px solid #ccc;vertical-align:middle}td.r,th.r{text-align:right}td.c,th.c{text-align:center}td.ph{width:58px}.thumb{position:relative;width:48px;height:48px;border-radius:5px;overflow:hidden;background:#263238;color:#fff;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:bold;font-size:10px}.thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;background:#fff}'
+    +'.totals{display:flex;justify-content:flex-end;margin-top:14px}.totals table{width:390px;border-collapse:collapse}.totals td{padding:7px 10px;background:#f1f1f1}.totals td.r{text-align:right;font-weight:bold}.totals .grand td{background:#111;color:#fff;font-size:16px}.totals .grand td.r{font-size:24px}'
+    +'.boxes{display:grid;grid-template-columns:1.25fr 1.25fr .8fr;border:1px solid #999;margin-top:18px;min-height:118px}.box{padding:9px 11px}.box+.box{border-left:1px solid #bbb}.box h3{margin:0 0 8px;font-size:11px;text-transform:uppercase}.signline{border-bottom:1px solid #111;height:42px}.checks{margin-top:12px;font-size:12px}'
+    +'.foot{margin-top:12px;color:#555;font-size:11px}@media print{button{display:none}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style></head><body>'
+    +'<div class="head"><div><div class="shop">'+escHtml(o.supplierName||'PayLater SG supplier')+'</div>'
+    +(supAddr?'<div>'+escHtml(supAddr)+'</div>':'')+(supContact?'<div class="muted">'+escHtml(supContact)+'</div>':'')+'</div>'
+    +'<div class="inv"><h1>invoice</h1><div class="invno">no. <b>'+escHtml(o.orderId||'—')+'</b></div><div class="muted small">Status: '+escHtml(String(o.status||'').toUpperCase())+'</div></div></div>'
+    +'<div class="parties"><div class="party"><div class="badge">b</div><div class="cap">billing</div><b class="name">'+escHtml(c.name||'Customer')+'</b><br>'+escHtml(addr)+(c.mobile?'<br>Tel: '+escHtml(c.mobile):'')+'</div>'
+    +'<div class="party"><div class="badge">d</div><div class="cap">delivery</div><b class="name">'+escHtml(c.name||'Customer')+'</b><br>'+escHtml(addr)+(c.mobile?'<br>Attn: '+escHtml(c.name||'')+' '+escHtml(c.mobile):'')+'</div>'
+    +'<div class="meta"><div><span>payment</span><b>'+escHtml(payLabel(o))+'</b></div><div><span>plan</span><b>'+escHtml(isBnpl?o.weeks+' weeks':'Pay now')+'</b></div>'+(o.bottles?'<div><span>total qty</span><b>'+escHtml(o.bottles)+' BOT</b></div>':'')+'</div></div>'
+    +'<div class="dates"><div><small>invoice date</small><b>'+escHtml(invDate||'—')+'</b></div><div><small>delivery date</small><b>To confirm</b></div><div><small>delivery time</small><b>To confirm</b></div><div><small>payment terms</small><b>'+escHtml(terms)+'</b></div><div><small>payment due</small><b>'+escHtml(due)+'</b></div></div>'
+    +'<table class="items"><tr><th>Photo</th><th>Description</th><th class="c">Qty</th><th class="c">UOM</th><th class="r">Unit price</th><th class="r">Amount</th></tr>'+rows+'</table>'
+    +'<div class="totals"><table><tr><td>subtotal</td><td class="r">'+money(o.total)+'</td></tr><tr><td>gst</td><td class="r">—</td></tr><tr class="grand"><td>total in SGD</td><td class="r">$'+Number(o.total||0).toFixed(2)+'</td></tr></table></div>'
+    +'<div class="boxes"><div class="box"><h3>Remarks</h3><b>'+escHtml(plan)+'</b><br>Payment method: '+escHtml(payLabel(o))+'<br>'+escHtml(payInstruction(o))+'<div class="checks">☐ Goods received in good condition<br>☐ Payment collected / confirmed'+(o.paymentMethod==='cash'?' — cash '+money(o.total):'')+'</div></div>'
+    +'<div class="box"><h3>Customer chop &amp; signature</h3><div class="signline"></div><div class="small">Goods received in good and proper condition.</div><br>Name: ____________________&nbsp;&nbsp; Date / time: ____________________</div>'
+    +'<div class="box"><h3>Driver initials</h3><div class="signline"></div><br>Name: ____________________<br><br>Date / time: ____________________</div></div>'
+    +'<p class="foot">PayLater SG order — stock and final price confirmed by supplier before delivery. GST / UEN not stated in supplier profile; this is an invoice, not a tax invoice.</p>'
     +'<script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script>'
     +'</body></html>';
   var w=window.open('','_blank');
@@ -301,7 +305,7 @@ function printOrder(o){
 function printBtn(o,d){
   if(o.status==='cancelled')return;
   var b=document.createElement('button');b.type='button';b.className='ghost';
-  b.textContent='🖨️ Print delivery note';
+  b.textContent='🖨️ Print invoice';
   b.onclick=function(){printOrder(o)};
   d.appendChild(b);
 }

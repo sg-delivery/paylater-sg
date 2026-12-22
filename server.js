@@ -1224,7 +1224,7 @@ async function handleSupplier(req, res, pathname, body) {
         let productRows=[];
         try { productRows=await sb(SUPPLIER_ITEMS+'?select=id,name,brand,category,image_url,image_urls&supplier_id=eq.'+encodeURIComponent(auth.sub),'GET')||[]; }
         catch(e) { try { productRows=await sb(SUPPLIER_ITEMS+'?select=id,name,brand,category,image_url&supplier_id=eq.'+encodeURIComponent(auth.sub),'GET')||[]; } catch(e2) { productRows=[]; } }
-        const orders = (orows || []).filter((r)=>!isCashout(r.data)).map((r)=>{ const o=publicSupplierOrder(r, productRows); if(profile){o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit};o.supplierContact={officePhone:profile.officePhone,contactPersonName:profile.contactPersonName,contactPersonPhone:profile.contactPersonPhone};o.supplierProfileComplete=profile.profileComplete;} return o; });
+        const orders = (orows || []).filter((r)=>!isCashout(r.data)).map((r)=>{ const o=publicSupplierOrder(r, productRows); if(profile){o.supplierAddress={address:profile.address,postal:profile.postal,unit:profile.unit};o.supplierContact={officePhone:profile.officePhone,contactPersonName:profile.contactPersonName,contactPersonPhone:profile.contactPersonPhone};o.supplierProfileComplete=profile.profileComplete;o.supplierEmail=profile.email||'';} return o; });
         sendJson(res, 200, {
           supplier: profile,
           ordersAvailable: true, setupPending: false,
