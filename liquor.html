@@ -69,7 +69,7 @@ body{padding-bottom:86px}
 #moqNote.free{background:#e6f7ec;border:1px solid #7bc98f;color:#0a5a2e}
 </style></head><body>
 <header><a href="/">← Back to shop</a><h1>🍾 Liquor</h1><div class="sub">All liquor products · SG ROCK MART · Pay weekly, 0% interest</div></header>
-<div class="warn">🔞 18+ only. Age check on delivery. Price to confirm before order.<br>Minimum order S$200 · 🚚 Free delivery on orders S$200 and above.</div>
+<div class="warn">🔞 18+ only. Age check on delivery. Price to confirm before order.<br>🚚 Delivery fee S$20 for orders under S$200 · Free delivery on orders S$200 and above.</div>
 <div class="bar"><input id="q" type="search" placeholder="Search whisky, wine, gin…"><span id="chips"></span></div>
 <div id="payReturn" class="warn" style="display:none"></div>
 <div id="count" class="msg">Loading liquor…</div>
@@ -120,12 +120,14 @@ body{padding-bottom:86px}
 <script>
 const LIQ=/liquor|whisky|whiskey|wine|gin|vodka|tequila|rum|brandy|cognac|champagne|beer|spirits|liqueur|mezcal|aperitif|amaro|grappa|port|sherry/i;
 let items=[],cat='All',currentList=[],buyItem=null,buyMode='full',buyWeeks=12,buySent=false,buyPay='';
-const MIN_ORDER=200;
+const FREE_FROM=200,DELIVERY_FEE=20;
 let cart=[];try{cart=JSON.parse(localStorage.getItem('paylaterLiquorCart')||'[]');if(!Array.isArray(cart))cart=[];}catch(e){cart=[];}
 function saveCart(){try{localStorage.setItem('paylaterLiquorCart',JSON.stringify(cart));}catch(e){}renderCart();}
 function cartTotals(){const n=cart.reduce((s,x)=>s+x.qty,0),t=cart.reduce((s,x)=>s+x.qty*Number(x.price||0),0);return{n,t};}
-function moqText(t){return t>=MIN_ORDER?'🚚 Free delivery — order is S$200 and above':'Minimum order S$200 — add S$'+(MIN_ORDER-t).toFixed(2)+' more';}
-function renderCart(){const{n,t}=cartTotals();const bar=document.getElementById('cartBar');bar.classList.toggle('show',n>0);document.getElementById('cartInfo').textContent='🛒 '+n+' item'+(n===1?'':'s')+' · S$'+t.toFixed(2)+' · '+moqText(t);document.getElementById('cartEnquiry').textContent=t>=MIN_ORDER?'Enquiry':'Add S$'+(MIN_ORDER-t).toFixed(2)+' more';}
+function deliveryFee(t){return t<FREE_FROM?DELIVERY_FEE:0;}
+function payable(t){return t+deliveryFee(t);}
+function deliveryText(t){return deliveryFee(t)?'🚚 Delivery fee S$20.00 (under S$200)':'🚚 Free delivery (S$200 and above)';}
+function renderCart(){const{n,t}=cartTotals();const bar=document.getElementById('cartBar');bar.classList.toggle('show',n>0);document.getElementById('cartInfo').textContent='🛒 '+n+' item'+(n===1?'':'s')+' · Subtotal S$'+t.toFixed(2)+' · '+deliveryText(t)+' · Total S$'+payable(t).toFixed(2);document.getElementById('cartEnquiry').textContent='Enquiry';}
 function addToCart(p,btn){const key=String(p.name||'').trim().toLowerCase();const ex=cart.find(x=>x.key===key);if(ex)ex.qty=Math.min(99,ex.qty+1);else cart.push({key,id:p.id||'',rawId:p.rawId||'',supplierId:p.supplierId||'',supplierName:p.supplierName||'',name:p.name,price:Number(p.price)||0,qty:1});saveCart();if(btn){const old=btn.textContent;btn.textContent='Added ✓';setTimeout(()=>btn.textContent=old,1200);}}
 // Supplier-approved photo overrides by exact product name (Jayson approved 2026-12-21; source shop photo, copyright risk noted).
 const IMAGE_OVERRIDES={
@@ -194,44 +196,45 @@ function render(){
  document.querySelectorAll('[data-buynow]').forEach(b=>b.onclick=()=>openBuy(currentList[Number(b.dataset.buynow)],'full'));
  document.querySelectorAll('[data-bnpl]').forEach(b=>b.onclick=()=>openBuy(currentList[Number(b.dataset.bnpl)],'bnpl'));
 }
-function buyTotal(){
+function buySubtotal(){
  if(buyMode==='cart')return cartTotals().t;
  if(!buyItem)return 0;
  const qty=Math.max(1,Math.min(99,Number(document.getElementById('buyQty').value)||1));
  return qty*Number(buyItem.price);
 }
+function buyTotal(){return payable(buySubtotal());}
 function buyQtyVal(){return Math.max(1,Math.min(99,Number(document.getElementById('buyQty').value)||1));}
 function updateBuyPrice(){
- const total=buyTotal();
+ const subtotal=buySubtotal(),fee=deliveryFee(subtotal),total=payable(subtotal);
  [4,8,12].forEach(w=>{const el=document.getElementById('weekAmt'+w);if(el)el.textContent='S$'+(total/w).toFixed(2)+' / week';});
  document.querySelectorAll('.weekbox').forEach(b=>b.classList.toggle('on',Number(b.dataset.weeks)===buyWeeks));
  let detail='';
  if(buyMode==='cart'){
   const{n,t}=cartTotals();
-  document.getElementById('buyPrice').textContent='Total S$'+t.toFixed(2)+' for '+n+' bottle'+(n===1?'':'s')+' · or S$'+(t/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' · Stock & final price to confirm';
+  document.getElementById('buyPrice').textContent='Subtotal S$'+t.toFixed(2)+' · '+deliveryText(t)+' · Total S$'+payable(t).toFixed(2)+' for '+n+' bottle'+(n===1?'':'s')+' · or S$'+(payable(t)/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' · Stock & final price to confirm';
   document.getElementById('buyProduct').textContent=n+' bottle'+(n===1?'':'s')+' in cart';
-  detail=n+' bottle'+(n===1?'':'s')+' · or S$'+(t/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks';
+  detail='Subtotal S$'+t.toFixed(2)+' · '+(fee?'Delivery fee S$20.00':'Free delivery')+' · '+n+' bottle'+(n===1?'':'s')+' · or S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks';
  }else if(buyItem){
   const qty=buyQtyVal(),unit=Number(buyItem.price);
   if(buyMode==='bnpl'){
-   document.getElementById('buyPrice').textContent='S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks · Total S$'+total.toFixed(2)+' for '+qty+' bottle'+(qty===1?'':'s')+' · 0% interest · Stock & final price to confirm';
-   detail=qty+' bottle'+(qty===1?'':'s')+' × S$'+unit.toFixed(2)+' · S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks';
+   document.getElementById('buyPrice').textContent='S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks · Subtotal S$'+subtotal.toFixed(2)+' · '+deliveryText(subtotal)+' · Total S$'+total.toFixed(2)+' for '+qty+' bottle'+(qty===1?'':'s')+' · 0% interest · Stock & final price to confirm';
+   detail=qty+' bottle'+(qty===1?'':'s')+' × S$'+unit.toFixed(2)+' = S$'+subtotal.toFixed(2)+' · '+(fee?'Delivery fee S$20.00':'Free delivery')+' · S$'+(total/buyWeeks).toFixed(2)+' / week × '+buyWeeks+' weeks';
   }else{
-   document.getElementById('buyPrice').textContent='Pay now, no instalment: Total S$'+total.toFixed(2)+' for '+qty+' bottle'+(qty===1?'':'s')+' · Stock & final price to confirm';
-   detail=qty+' bottle'+(qty===1?'':'s')+' × S$'+unit.toFixed(2)+' · pay now, no instalment';
+   document.getElementById('buyPrice').textContent='Pay now, no instalment: Subtotal S$'+subtotal.toFixed(2)+' · '+deliveryText(subtotal)+' · Total S$'+total.toFixed(2)+' for '+qty+' bottle'+(qty===1?'':'s')+' · Stock & final price to confirm';
+   detail=qty+' bottle'+(qty===1?'':'s')+' × S$'+unit.toFixed(2)+' = S$'+subtotal.toFixed(2)+' · '+(fee?'Delivery fee S$20.00':'Free delivery')+' · pay now, no instalment';
   }
  }
  document.getElementById('buyTotalAmount').textContent='Total S$'+total.toFixed(2);
  document.getElementById('buyTotalDetail').textContent=detail;
  const moq=document.getElementById('moqNote');
- moq.className=total>=MIN_ORDER?'free':'under';
- moq.textContent=total>=MIN_ORDER?'🚚 Free delivery — your order is S$200 and above.':'⚠️ Minimum order S$200. Add S$'+(MIN_ORDER-total).toFixed(2)+' more to send this order. Free delivery on orders S$200 and above.';
- if(!buySent)document.getElementById('buySend').textContent=total>=MIN_ORDER?'Send order':'Add S$'+(MIN_ORDER-total).toFixed(2)+' more (min S$200)';
+ moq.className=fee?'under':'free';
+ moq.textContent=fee?'🚚 Delivery fee S$20.00 — subtotal under S$200. Free delivery at S$200 and above.':'🚚 Free delivery — subtotal is S$200 and above.';
+ if(!buySent)document.getElementById('buySend').textContent='Send order · Total S$'+total.toFixed(2);
  buyReady();
 }
 const PAY_LABEL={card:'Card',cash:'Cash',paynow:'PayNow'};
 function payNoteText(){
- if(buyPay==='cash')return '💵 Cash: driver will collect cash from you on delivery. Please prepare exact amount.';
+ if(buyPay==='cash')return '💵 Cash: driver will collect S$'+buyTotal().toFixed(2)+' cash from you on delivery (includes delivery fee if under S$200). Please prepare exact amount.';
  if(buyPay==='card')return '💳 Card: pay the FULL total now on HitPay secure checkout (next screen). Driver will not collect cash. If supplier cancels a paid order, full amount auto-refunds to your card.';
  if(buyPay==='paynow')return '📱 PayNow: pay on our PayLater system. No payment taken now — supplier confirms stock/price first, then payment on system. Driver will not collect cash.';
  return 'Please choose Card, Cash or PayNow.';
@@ -245,7 +248,7 @@ function setPay(m){
 function buyReady(){
  const has=buyMode==='cart'?cart.length>0:!!buyItem;
  const qtyOk=buyMode==='cart'||Number(document.getElementById('buyQty').value)>=1;
- const ok=!buySent&&has&&qtyOk&&buyTotal()>=MIN_ORDER&&!!buyPay&&document.getElementById('buyAge').checked&&document.getElementById('buyName').value.trim()&&document.getElementById('buyPhone').value.trim().length>=8&&document.getElementById('buyAddress').value.trim()&&/^\d{6}$/.test(document.getElementById('buyPostal').value.trim());
+ const ok=!buySent&&has&&qtyOk&&buySubtotal()>0&&!!buyPay&&document.getElementById('buyAge').checked&&document.getElementById('buyName').value.trim()&&document.getElementById('buyPhone').value.trim().length>=8&&document.getElementById('buyAddress').value.trim()&&/^\d{6}$/.test(document.getElementById('buyPostal').value.trim());
  document.getElementById('buySend').disabled=!ok;
 }
 function openBuy(p,mode){
@@ -258,7 +261,7 @@ function openBuy(p,mode){
   if(!cart.length)return;buyItem=null;const{n,t}=cartTotals();
   document.getElementById('buyTitle').textContent='Order enquiry — cart';
   document.getElementById('buyProduct').textContent=n+' item'+(n===1?'':'s')+' in cart';
-  document.getElementById('buyPrice').textContent='Total S$'+t.toFixed(2)+' · or S$'+(t/12).toFixed(2)+' / week × 12 · Stock & final price to confirm';
+  document.getElementById('buyPrice').textContent='Subtotal S$'+t.toFixed(2)+' · '+deliveryText(t)+' · Total S$'+payable(t).toFixed(2)+' · or S$'+(payable(t)/12).toFixed(2)+' / week × 12 · Stock & final price to confirm';
   document.getElementById('buyList').innerHTML=cart.map(x=>'• '+esc(x.name)+' × '+x.qty+' — S$'+(x.qty*Number(x.price)).toFixed(2)).join('<br>');
  }else{
   if(!p)return;buyItem=p;document.getElementById('buyList').innerHTML='';
@@ -297,22 +300,21 @@ document.getElementById('buySend').onclick=async()=>{
  if(buyMode==='cart'){
   if(!cart.length)return;const{n,t}=cartTotals();
   subject='Liquor order enquiry: cart ('+n+' items)';
-  lines=['I want to order (cart):',...cart.map(x=>'- '+x.name+' x '+x.qty+' = S$'+(x.qty*Number(x.price)).toFixed(2)),'Total listed price: S$'+t.toFixed(2),'Or buy now pay later: S$'+(t/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks'];
+  lines=['I want to order (cart):',...cart.map(x=>'- '+x.name+' x '+x.qty+' = S$'+(x.qty*Number(x.price)).toFixed(2)),'Subtotal: S$'+t.toFixed(2),deliveryText(t),'Total: S$'+payable(t).toFixed(2),'Or buy now pay later: S$'+(payable(t)/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks'];
   items=cart.map(x=>({productId:x.id||'',rawId:x.rawId||'',name:x.name,qty:x.qty}));
  }else{
   if(!buyItem)return;
   const qty=Math.max(1,Math.min(99,Number(document.getElementById('buyQty').value)||1));
-  const total=qty*Number(buyItem.price);
+  const subtotal=qty*Number(buyItem.price),total=payable(subtotal);
   items=[{productId:buyItem.id||'',rawId:buyItem.rawId||'',name:buyItem.name,qty}];
   if(buyMode==='bnpl'){
    subject='Liquor buy now pay later enquiry: '+buyItem.name;
-   lines=['I want to buy now pay later:',buyItem.name,'Quantity: '+qty,'Pay by: '+buyWeeks+' weeks','Weekly: S$'+(total/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks','Total listed price: S$'+total.toFixed(2)+' (0% interest)'];
+   lines=['I want to buy now pay later:',buyItem.name,'Quantity: '+qty,'Pay by: '+buyWeeks+' weeks','Weekly: S$'+(total/buyWeeks).toFixed(2)+' / week x '+buyWeeks+' weeks','Subtotal: S$'+subtotal.toFixed(2),deliveryText(subtotal),'Total: S$'+total.toFixed(2)+' (0% interest)'];
   }else{
    subject='Liquor pay now (no instalment) enquiry: '+buyItem.name;
-   lines=['I want to pay now (no instalment, full price):',buyItem.name,'Quantity: '+qty,'Full listed price: S$'+total.toFixed(2)];
+   lines=['I want to pay now (no instalment, full price):',buyItem.name,'Quantity: '+qty,'Subtotal: S$'+subtotal.toFixed(2),deliveryText(subtotal),'Total: S$'+total.toFixed(2)];
   }
  }
- lines.push('Minimum order S$200 met — free delivery.');
  lines.push('Payment method: '+(PAY_LABEL[buyPay]||buyPay)+(buyPay==='cash'?' — driver to collect cash on delivery':' — pay on PayLater system, driver do not collect cash'));
  const body=['Hi SG ROCK MART / PayLater SG,','',...lines,'','This is an order enquiry only, no payment taken. Please confirm stock and final price before order/payment.','I confirm I am 18 years old or above. Age check on delivery.','','Name: '+document.getElementById('buyName').value.trim(),'Mobile: '+document.getElementById('buyPhone').value.trim(),'Delivery address: '+document.getElementById('buyAddress').value.trim(),'Postal code: '+document.getElementById('buyPostal').value.trim(),'Unit / Level: '+(document.getElementById('buyUnit').value.trim()||'-')].join('\n');
  const payload={
@@ -349,16 +351,10 @@ document.getElementById('buySend').onclick=async()=>{
   if(r.ok&&j.saved){
    const ids=(j.orders||[]).map(o=>o.orderId).filter(Boolean).join(', ');
    result.style.color='#0a7a3d';
-   result.textContent='✅ Order sent'+(ids?' ('+ids+')':'')+' — supplier notified. 🚚 Free delivery (order S$200 and above). Payment: '+(PAY_LABEL[buyPay]||buyPay)+(buyPay==='cash'?' — driver will collect cash on delivery.':' — pay on our system after supplier confirms; driver will not collect cash.')+' No payment taken now. 🔞 Age check on delivery.';
+   result.textContent='✅ Order sent'+(ids?' ('+ids+')':'')+' — supplier notified. '+(Number(j.deliveryFee||0)>0?'🚚 Delivery fee S$'+Number(j.deliveryFee).toFixed(2)+' included. Total S$'+Number(j.total||buyTotal()).toFixed(2)+'.':'🚚 Free delivery (subtotal S$200 and above). Total S$'+Number(j.total||buyTotal()).toFixed(2)+'.')+' Payment: '+(PAY_LABEL[buyPay]||buyPay)+(buyPay==='cash'?' — driver will collect cash on delivery.':' — pay on our system after supplier confirms; driver will not collect cash.')+' No payment taken now. 🔞 Age check on delivery.';
    buySent=true;btn.textContent='Order sent ✓';
    document.getElementById('buyCancel').textContent='Close';
    if(buyMode==='cart'){cart=[];saveCart();}
-   return;
-  }
-  if(j.minimumOrder){
-   result.style.color='#b00020';
-   result.textContent='⚠️ '+(j.error||'Minimum order S$200.')+' Please add more items.';
-   btn.textContent='Send order';updateBuyPrice();
    return;
   }
   // Setup pending or server error: fall back to email so the order

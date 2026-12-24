@@ -164,6 +164,9 @@ function notifyNewOrders(n){
 // Cash = driver collects cash; Card/PayNow = pay on PayLater system,
 // driver must not collect cash. Print gives customer a paper to sign.
 function escHtml(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function orderSubtotal(o){return o.subtotal!=null?Number(o.subtotal):Math.max(0,Number(o.total||0)-Number(o.deliveryFee||0))}
+function customerDeliveryFee(o){return Number(o.deliveryFee||o.customerDeliveryFee||0)}
+function deliveryFeeLine(o){var f=customerDeliveryFee(o);return f>0?'Delivery fee: '+money(f)+' (subtotal under S$200)':'Delivery: FREE (subtotal S$200 and above)'}
 function payLabel(o){return o.paymentMethod==='cash'?'Cash':o.paymentMethod==='card'?'Card':o.paymentMethod==='paynow'?'PayNow':'Not stated (old order)'}
 function payInstruction(o){
   if(o.paymentMethod==='cash')return '💵 CASH — driver to COLLECT '+money(o.total)+' cash from customer on delivery.';
@@ -183,7 +186,7 @@ function payInstruction(o){
 function payoutGross(o){return o.supplierPayoutGross!=null?Number(o.supplierPayoutGross):Number(o.supplierPayout||0)+Number(o.deliveryFare||0)}
 function payoutLines(o){
   var fare=Number(o.deliveryFare||0),gross=payoutGross(o);
-  var out=['Company commission (10%): '+money(o.commissionAmount)];
+  var out=['Subtotal: '+money(orderSubtotal(o))+' · '+deliveryFeeLine(o)+' · Total: '+money(o.total),'Company commission (10% of subtotal): '+money(o.commissionAmount)];
   if(fare>0)out.push('You receive (90%): '+money(gross)+' \u2212 SG Delivery fare '+money(fare)+' = payout '+money(o.supplierPayout));
   else out.push('You receive (90%): '+money(gross)+' \u00b7 SG Delivery fare not recorded yet (deducted from payout after booking)');
   return out;
@@ -279,7 +282,7 @@ function printOrder(o){
   var rows=(o.items&&o.items.length)?o.items.map(function(it){
     var unit=it.unitPrice!=null?it.unitPrice:(it.qty?Number(it.lineTotal||0)/Number(it.qty):0);
     return '<tr><td class="ph">'+printItemThumb(it)+'</td><td class="desc"><b>'+escHtml(it.name||it.product||'Item')+'</b>'+((it.category||it.brand)?'<br><span class="muted">'+escHtml([it.category,it.brand].filter(Boolean).join(' · '))+'</span>':'')+'</td><td class="c">'+escHtml(it.qty||1)+'</td><td class="c">'+(o.bottles?'BOT':'PCS')+'</td><td class="r">'+money(unit)+'</td><td class="r">'+money(it.lineTotal)+'</td></tr>';
-  }).join(''):'<tr><td class="ph">'+printItemThumb(o)+'</td><td class="desc"><b>'+escHtml(o.product||'Order')+'</b></td><td class="c">'+escHtml(o.bottles||o.qty||1)+'</td><td class="c">'+(o.bottles?'BOT':'PCS')+'</td><td class="r">'+money(o.total)+'</td><td class="r">'+money(o.total)+'</td></tr>';
+  }).join(''):'<tr><td class="ph">'+printItemThumb(o)+'</td><td class="desc"><b>'+escHtml(o.product||'Order')+'</b></td><td class="c">'+escHtml(o.bottles||o.qty||1)+'</td><td class="c">'+(o.bottles?'BOT':'PCS')+'</td><td class="r">'+money(orderSubtotal(o))+'</td><td class="r">'+money(orderSubtotal(o))+'</td></tr>';
   var html='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice '+(o.orderId||'')+'</title>'
     +'<style>@page{size:A4;margin:14mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:13px;line-height:1.35}'
     +'.head{display:flex;justify-content:space-between;gap:24px;border-bottom:3px solid #111;padding-bottom:12px}.shop{font-size:25px;font-weight:900;letter-spacing:.2px;text-transform:uppercase}.muted{color:#555}.small{font-size:11px}'
@@ -298,8 +301,8 @@ function printOrder(o){
     +'<div class="meta"><div><span>payment</span><b>'+escHtml(payLabel(o))+'</b></div><div><span>plan</span><b>'+escHtml(isBnpl?o.weeks+' weeks':'Pay now')+'</b></div>'+(o.bottles?'<div><span>total qty</span><b>'+escHtml(o.bottles)+' BOT</b></div>':'')+'</div></div>'
     +'<div class="dates"><div><small>invoice date</small><b>'+escHtml(invDate||'—')+'</b></div><div><small>delivery date</small><b>To confirm</b></div><div><small>delivery time</small><b>To confirm</b></div><div><small>payment terms</small><b>'+escHtml(terms)+'</b></div><div><small>payment due</small><b>'+escHtml(due)+'</b></div></div>'
     +'<table class="items"><tr><th>Photo</th><th>Description</th><th class="c">Qty</th><th class="c">UOM</th><th class="r">Unit price</th><th class="r">Amount</th></tr>'+rows+'</table>'
-    +'<div class="totals"><table><tr><td>subtotal</td><td class="r">'+money(o.total)+'</td></tr><tr><td>gst</td><td class="r">—</td></tr><tr class="grand"><td>total in SGD</td><td class="r">$'+Number(o.total||0).toFixed(2)+'</td></tr></table></div>'
-    +'<div class="boxes"><div class="box"><h3>Remarks</h3><b>'+escHtml(plan)+'</b><br>Payment method: '+escHtml(payLabel(o))+'<br>'+escHtml(payInstruction(o))+'<div class="checks">☐ Goods received in good condition<br>☐ Payment collected / confirmed'+(o.paymentMethod==='cash'?' — cash '+money(o.total):'')+'</div></div>'
+    +'<div class="totals"><table><tr><td>subtotal</td><td class="r">'+money(orderSubtotal(o))+'</td></tr><tr><td>delivery fee</td><td class="r">'+(customerDeliveryFee(o)>0?money(customerDeliveryFee(o)):'FREE')+'</td></tr><tr><td>gst</td><td class="r">—</td></tr><tr class="grand"><td>total in SGD</td><td class="r">$'+Number(o.total||0).toFixed(2)+'</td></tr></table></div>'
+    +'<div class="boxes"><div class="box"><h3>Remarks</h3><b>'+escHtml(plan)+'</b><br>'+escHtml(deliveryFeeLine(o))+'<br>Payment method: '+escHtml(payLabel(o))+'<br>'+escHtml(payInstruction(o))+'<div class="checks">☐ Goods received in good condition<br>☐ Payment collected / confirmed'+(o.paymentMethod==='cash'?' — cash '+money(o.total):'')+'</div></div>'
     +'<div class="box"><h3>Customer chop &amp; signature</h3><div class="signline"></div><div class="small">Goods received in good and proper condition.</div><br>Name: ____________________&nbsp;&nbsp; Date / time: ____________________</div>'
     +'<div class="box"><h3>Driver initials</h3><div class="signline"></div><br>Name: ____________________<br><br>Date / time: ____________________</div></div>'
     +'<p class="foot">PayLater SG order — stock and final price confirmed by supplier before delivery. GST / UEN not stated in supplier profile; this is an invoice, not a tax invoice.</p>'
@@ -601,7 +604,7 @@ function renderOrders(){
       d.appendChild(head);
       appendOrderItems(d,o);
       var lines=[];
-      lines.push('Total: '+money(o.total)+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':''));
+      lines.push('Subtotal: '+money(orderSubtotal(o))+' · '+deliveryFeeLine(o)+' · Total: '+money(o.total)+(o.bottles?' ('+o.bottles+' bottle'+(o.bottles===1?'':'s')+')':''));
       if(o.mode==='bnpl'||o.mode==='cart'){
         if(o.weeks)lines.push('Buy now pay later: '+money(o.weeklyAmount)+' / week × '+o.weeks+' weeks');
       }else if(o.mode==='full'){lines.push('Pay now, no instalment')}

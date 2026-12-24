@@ -328,7 +328,7 @@ async function handleRecords(payload) {
         data = Object.assign({}, value);
         ['isSupplierProduct', 'commissionVerified', 'commissionRate', 'commissionAmount',
          'supplierPayout', 'supplierPayoutGross', 'deliveryFare', 'supplierId', 'supplierName', 'productId', 'product', 'price',
-         'payoutStatus', 'image', 'category', 'brand', 'items', 'paymentMethod', 'paymentNote', 'paymentStatus', 'paidAt', 'hitpayPaymentRequestId', 'hitpayPaymentId', 'hitpayReference', 'refundStatus', 'refundId', 'refundAmount', 'refundedAt'].forEach((k) => {
+         'payoutStatus', 'image', 'category', 'brand', 'items', 'subtotal', 'itemsSubtotal', 'deliveryFee', 'customerDeliveryFee', 'freeDelivery', 'freeDeliveryFrom', 'deliveryNote', 'total', 'weeklyAmount', 'paymentMethod', 'paymentNote', 'paymentStatus', 'paidAt', 'hitpayPaymentRequestId', 'hitpayPaymentId', 'hitpayReference', 'refundStatus', 'refundId', 'refundAmount', 'refundedAt'].forEach((k) => {
           if (k in old) data[k] = old[k]; else delete data[k];
         });
       } else {
@@ -937,25 +937,34 @@ async function handleLiquorOrder(req, res, body) {
       group.bottles += qty;
       bySupplier.set(row.supplier_id, group);
     }
-    // MOQ (2026-12-22, Jayson): liquor minimum order S$200,
-    // free delivery on orders S$200 and above. Server checks the
-    // database-priced total; client total is never trusted.
-    const grandTotalCents = [...bySupplier.values()].reduce((sum, g) => sum + g.totalCents, 0);
-    if (grandTotalCents < 20000) {
-      sendJson(res, 400, {
-        error: 'Minimum order is S$200. Please add S$' + ((20000 - grandTotalCents) / 100).toFixed(2) + ' more. Free delivery on orders S$200 and above.',
-        saved: false, minimumOrder: 200, freeDeliveryFrom: 200,
-        orderTotal: grandTotalCents / 100, needMore: (20000 - grandTotalCents) / 100,
-      });
-      return;
+    // Delivery fee (2026-12-24, Jayson): no minimum order.
+    // Product subtotal under S$200 adds ONE S$20 customer delivery
+    // fee per checkout; S$200 and above is free delivery. Server
+    // checks database prices; client totals are never trusted.
+    // Multi-supplier carts allocate the one fee proportionally in
+    // exact cents. Commission/payout stay on product subtotal only;
+    // the customer fee is not supplier sale price.
+    const itemsSubtotalCents = [...bySupplier.values()].reduce((sum, g) => sum + g.totalCents, 0);
+    const deliveryFeeCents = itemsSubtotalCents < 20000 ? 2000 : 0;
+    const grandTotalCents = itemsSubtotalCents + deliveryFeeCents;
+    const feeAllocations = [...bySupplier.values()].map((g) => {
+      if (!deliveryFeeCents || !itemsSubtotalCents) return 0;
+      return Math.floor(deliveryFeeCents * g.totalCents / itemsSubtotalCents);
+    });
+    let feeRemainder = deliveryFeeCents - feeAllocations.reduce((a, b) => a + b, 0);
+    for (let i = 0; feeRemainder > 0 && feeAllocations.length; i = (i + 1) % feeAllocations.length) {
+      feeAllocations[i] += 1; feeRemainder -= 1;
     }
     const now = new Date().toISOString();
     const groupList = [...bySupplier.values()];
     const groupOrderIds = groupList.map(() => liquorOrderId());
     const hitpayReference = paymentMethod === 'card' ? groupOrderIds[0] : '';
     const records = groupList.map((g, gi) => {
-      const total = g.totalCents / 100;
-      const split = commissionSplit(total);
+      const subtotal = g.totalCents / 100;
+      const deliveryFee = (feeAllocations[gi] || 0) / 100;
+      const totalCents = g.totalCents + (feeAllocations[gi] || 0);
+      const total = totalCents / 100;
+      const split = commissionSplit(subtotal);
       const first = g.items[0];
       return {
         data: {
@@ -969,11 +978,17 @@ async function handleLiquorOrder(req, res, body) {
           isSupplierProduct: true, commissionVerified: true,
           product: g.items.length === 1 ? first.name : first.name + ' + ' + (g.items.length - 1) + ' more',
           items: g.items, qty: g.bottles, bottles: g.bottles,
-          price: total, total,
+          // price = product subtotal (commission/wallet basis);
+          // total = customer payable incl. allocated delivery fee.
+          price: subtotal, subtotal, itemsSubtotal: subtotal,
+          deliveryFee, customerDeliveryFee: deliveryFee, total,
           mode, weeks, paymentMethod, paymentNote,
-          minimumOrder: 200, freeDelivery: true, freeDeliveryFrom: 200,
-          deliveryNote: 'Free delivery — order S$200 and above.',
-          weeklyAmount: weeks ? Math.round(g.totalCents / weeks) / 100 : null,
+          freeDelivery: deliveryFeeCents === 0, freeDeliveryFrom: 200,
+          deliveryFeeUnder200: 20,
+          deliveryNote: deliveryFeeCents === 0
+            ? 'Free delivery — product subtotal S$200 and above.'
+            : 'Delivery fee S$20 — product subtotal under S$200.',
+          weeklyAmount: weeks ? Math.round(totalCents / weeks) / 100 : null,
           commissionRate: split.commissionRate,
           commissionAmount: split.commissionAmount,
           supplierPayout: split.supplierPayout,
@@ -1033,15 +1048,20 @@ async function handleLiquorOrder(req, res, body) {
     }
     sendJson(res, 200, {
       ok: true, saved: true, setupPending: false,
+      subtotal: itemsSubtotalCents / 100,
+      deliveryFee: deliveryFeeCents / 100,
+      total: grandTotalCents / 100,
+      freeDelivery: deliveryFeeCents === 0, freeDeliveryFrom: 200,
       checkoutUrl: checkoutUrl || undefined,
       paymentStatus: paymentMethod === 'card' ? 'pending_payment' : undefined,
       orders: (created || []).map((r) => ({
         id: r.id, orderId: r.data.orderId, supplierName: r.data.supplierName,
+        subtotal: r.data.subtotal, deliveryFee: r.data.deliveryFee,
         total: r.data.total, bottles: r.data.bottles, status: r.data.status,
         mode: r.data.mode, weeks: r.data.weeks, weeklyAmount: r.data.weeklyAmount,
         paymentMethod: r.data.paymentMethod || '', paymentNote: r.data.paymentNote || '',
         paymentStatus: r.data.paymentStatus || '',
-        minimumOrder: 200, freeDelivery: true, freeDeliveryFrom: 200,
+        freeDelivery: r.data.freeDelivery, freeDeliveryFrom: 200, deliveryNote: r.data.deliveryNote || '',
       })),
     });
   } catch (e) {
@@ -1068,7 +1088,14 @@ function publicSupplierOrder(r, productRows) {
     product: d.product || '',
     items: enrichOrderItems(d, productRows),
     qty: Number(d.qty || d.bottles || 0), bottles: Number(d.bottles || d.qty || 0),
-    price: Number(d.price || d.total || 0), total: Number(d.total || d.price || 0),
+    price: Number(d.price || d.subtotal || d.total || 0),
+    subtotal: Number(d.subtotal != null ? d.subtotal : (d.price != null ? d.price : d.total) || 0),
+    deliveryFee: Number(d.deliveryFee || d.customerDeliveryFee || 0),
+    customerDeliveryFee: Number(d.customerDeliveryFee || d.deliveryFee || 0),
+    freeDelivery: d.freeDelivery != null ? !!d.freeDelivery : !Number(d.deliveryFee || 0),
+    freeDeliveryFrom: Number(d.freeDeliveryFrom || 200),
+    deliveryNote: d.deliveryNote || '',
+    total: Number(d.total || d.price || 0),
     supplierName: d.supplierName || '',
     supplierAddress: d.supplierAddress || null,
     mode: d.mode || '', weeks: d.weeks || null,
@@ -1313,7 +1340,7 @@ async function handleSupplier(req, res, pathname, body) {
         let walletReady = false;
         try { await sb(SUPPLIERS + '?select=bank_name,bank_account_holder,bank_account_number&limit=1', 'GET'); walletReady = ordersReady; }
         catch (e) { walletReady = false; }
-        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, liquorMinimumOrder: 200, liquorFreeDeliveryFrom: 200, hitpayCardReady: !!hitpayKey(), hitpayAutoRefund: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, orderItemPhotos: true, supplierProfile: true, profileReady });
+        sendJson(res, 200, { ready: true, photoReady, multiPhotoReady, maxPhotos: 6, commissionRate: COMMISSION_RATE, bulkImport: true, bulkMax: 100, ordersReady, liquorOrders: true, liquorDeliveryFeeUnder200: 20, liquorFreeDeliveryFrom: 200, hitpayCardReady: !!hitpayKey(), hitpayAutoRefund: true, deliveryFareDeduct: true, payBySupplier: true, supplierAddress: true, deliveryFareLocked: true, supplierWallet: true, walletReady, orderItemPhotos: true, supplierProfile: true, profileReady });
       }
       catch (e) { if (isMissingTable(e)) sendJson(res, 200, { ready: false, setupPending: true }); else throw e; }
       return;
